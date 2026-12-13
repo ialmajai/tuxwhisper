@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+recordings/
+vocab.txt
+replacements.txt
+modes.txt
+dist/
+*.egg-info/
+uv.lock
+client-rs/target/

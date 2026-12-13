@@ -1,0 +1,79 @@
+[project]
+name = "tuxwhisper"
+dynamic = ["version"]
+description = "Private, offline push-to-talk dictation for Linux, on X11 and Wayland"
+readme = "docs/pypi.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ibrahim Almajai" }]
+requires-python = ">=3.11,<3.15"  # ctranslate2 (faster-whisper) has wheels up to 3.14
+keywords = ["dictation", "speech-to-text", "whisper", "faster-whisper", "push-to-talk", "offline", "wayland", "linux", "voice-typing"]
+classifiers = [
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Environment :: X11 Applications",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+    "faster-whisper>=1.2,<2",
+    "numpy>=1.24",
+    "sounddevice>=0.5",
+    "evdev-binary>=1.6",  # prebuilt evdev: no compiler or kernel headers needed
+]
+
+[project.optional-dependencies]
+# NVIDIA GPUs (ASR_DEVICE=cuda, the default): CUDA libraries for faster-whisper.
+cuda = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]
+# AMD and Intel GPUs (ASR_DEVICE=vulkan): whisper.cpp. The PyPI wheels are CPU-only; build it
+# with GGML_VULKAN=1 and --no-binary-package pywhispercpp (tuxwhisper setup does this).
+vulkan = ["pywhispercpp>=1.5,<2"]
+
+[project.scripts]
+tuxwhisper = "tuxwhisper.asr:main"
+
+[project.urls]
+Homepage = "https://github.com/ialmajai/tuxwhisper"
+Documentation = "https://github.com/ialmajai/tuxwhisper#readme"
+Issues = "https://github.com/ialmajai/tuxwhisper/issues"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639 license and license-files
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "tuxwhisper/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tuxwhisper"]
+
+# `tuxwhisper setup` and `uninstall` run the same scripts as a git clone.
+[tool.hatch.build.targets.wheel.force-include]
+"install.sh" = "tuxwhisper/data/install.sh"
+"uninstall.sh" = "tuxwhisper/data/uninstall.sh"
+# The same paths below data/ as in a clone, where install.sh looks for them.
+"packaging/tuxwhisper.service" = "tuxwhisper/data/packaging/tuxwhisper.service"
+"packaging/tuxwhisper-settings.desktop" = "tuxwhisper/data/packaging/tuxwhisper-settings.desktop"
+"docs/tuxwhisper.png" = "tuxwhisper/data/docs/tuxwhisper.png"
+
+[tool.hatch.build.targets.sdist]
+include = ["tuxwhisper", "install.sh", "uninstall.sh", "packaging", "docs/tuxwhisper.png", "asr", "docs/pypi.md", "LICENSE", "README.md"]
+
+[tool.pytest.ini_options]
+# A test running this long prints every thread's stack (it still runs): a hang shows where.
+faulthandler_timeout = 60
+
+[tool.mypy]
+files = ["tuxwhisper"]
+ignore_missing_imports = true  # the speech, audio and keyboard libraries ship no type hints
+
+[tool.ruff]
+target-version = "py311"  # the oldest Python this package allows
+
+[tool.ruff.lint]
+# Local time is intended for recording filenames; subprocess results are checked by hand.
+ignore = ["DTZ005", "PLW1510"]

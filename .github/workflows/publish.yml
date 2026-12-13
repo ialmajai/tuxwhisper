@@ -1,0 +1,35 @@
+name: Publish
+
+# Push a tag like v0.2.0 to build and publish to PyPI. The version comes from
+# tuxwhisper/__init__.py, which must match the tag. PyPI trusts this workflow through a
+# "trusted publisher" entry, so no token is stored in the repo.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  test:  # a tag on an untested commit must not reach PyPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - run: pip install pytest -e .
+      - run: pytest -q
+
+  pypi:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: |
+          version=$(grep -oP '__version__ = "\K[^"]+' tuxwhisper/__init__.py)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != version $version"; exit 1; }
+      - run: uv build
+      - run: uv publish --trusted-publishing always

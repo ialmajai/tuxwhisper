@@ -1,0 +1,148 @@
+# <img src="docs/tuxwhisper.svg" alt="" width="44" align="top"> TuxWhisper
+
+**Private, offline dictation for Linux.** Press a key, speak, and TuxWhisper types your words
+wherever your cursor is: a browser text box, an LLM chat prompt, your editor or your
+terminal. It runs on your own machine with free, open models, and your voice never reaches a
+cloud service.
+
+An alternative to Wispr Flow and superwhisper for Ubuntu, Fedora, Arch and other Linux
+desktops.
+
+[![CI](https://github.com/ialmajai/tuxwhisper/actions/workflows/ci.yml/badge.svg)](https://github.com/ialmajai/tuxwhisper/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+![Animated re-enactment of TuxWhisper: tap the dictation key, speak, tap again, and the sentence is typed into Google's search box in Chrome; in a terminal running Claude Code, the cleanup key also removes filler words; the settings key opens the settings menu](docs/demo.gif)
+
+<sub>Re-enactment over real screenshots; the cleaned-up sentence is a local LLM's actual output.</sub>
+
+## Features
+
+- **Fast:** OpenAI's Whisper model ([faster-whisper](https://github.com/SYSTRAN/faster-whisper))
+  types your words about half a second after you release the key on an NVIDIA GPU. There and
+  on the CPU, it transcribes long dictations while you speak, so a minute-long one appears
+  within a second or two.
+- **Types anywhere:** browsers, editors and terminals, on X11 and Wayland, including GNOME.
+- **Optional LLM cleanup:** a local [Ollama](https://ollama.com) model removes "um"s, fixes
+  punctuation and applies self-corrections ("Tuesday, no wait, Wednesday" becomes
+  "Wednesday"). It can also rewrite your words as an email, bullet points or your own style.
+- **Many languages:** any of Whisper's 100, and cleanup replies in the language you spoke.
+  Outside English, [pick a stronger cleanup model](docs/llm-cleanup.md) than the default,
+  Meta's Llama 3.2.
+- **Learns your words:** a custom vocabulary for names and jargon, replacements such as
+  "new line" → line break, and corrections it remembers for next time.
+- **Doesn't make things up:** drops most of the phrases Whisper invents on silence or a
+  cut-off word, such as "Thank you.", instead of pasting them.
+- **Shares the GPU:** frees its memory after 30 idle minutes (you can change it), and uses a
+  smaller speech model while another program holds the memory. On NVIDIA, it goes back to
+  yours once there's room.
+- **Details:** tap or hold to talk. It picks up whispered words and keeps your last 20
+  transcripts in the settings menu. It types by pasting, then puts back what you had copied.
+- **Fine-tune it to your voice:** [save recordings](docs/saving-takes.md) with their
+  checked transcripts.
+
+Tested on GNOME (Wayland) with an NVIDIA GPU and in CPU mode, and on
+[Sway 1.12 and i3 4.25](docs/other-desktops.md) in containers.
+
+## Usage
+
+| Key | Default on GNOME | What it does |
+|-----|------------------|--------------|
+| **Dictation** | F5 | Tap to start, tap to stop, or hold to talk. TuxWhisper types the text at your cursor. |
+| **Cleanup** | F3 | The same, with [LLM cleanup](docs/llm-cleanup.md). |
+| **Save** | F4 | [Save the last recording](docs/saving-takes.md) for fine-tuning, after you check its transcript. |
+| **Correct** | F6 | Fix the last transcript in place, and remember the fix if you like. After 10 minutes, TuxWhisper copies the fix for you to paste instead. |
+| **Settings** | Alt+F9 | Open the [settings menu](docs/configuration.md#settings-menu). |
+
+Change any key under **Keys** in the settings menu.
+
+## Install
+
+You need:
+
+- Linux with systemd
+- [uv](https://docs.astral.sh/uv/)
+- About 1.6 GB of disk for the speech model, downloaded on the first start, then used offline
+- A GPU with about 1.5 GB of free memory: NVIDIA (CUDA), or AMD or Intel
+  ([Vulkan](docs/configuration.md#amd-and-intel-gpus-vulkan), not yet tested on those).
+  No GPU? TuxWhisper runs on the CPU too, at lower speed.
+
+No uv yet? Its official installer:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Then install TuxWhisper from [PyPI](https://pypi.org/project/tuxwhisper/) and set it up:
+
+```bash
+uv tool install --python 3.12 tuxwhisper   # NVIDIA GPU: 'tuxwhisper[cuda]' instead
+tuxwhisper setup
+```
+
+`--python 3.12` stops uv picking a Python too new for TuxWhisper's speech libraries.
+
+Setup explains each step and asks before anything that needs your password. It installs the
+system packages (Debian, Ubuntu, Fedora, Arch and openSUSE), the background service and, on
+GNOME, the keys. It's safe to run again, and you can [read it](install.sh) first.
+
+- **Other distros, or every step by hand:** [Manual install](docs/manual-install.md)
+- **KDE, Hyprland, Sway and i3:** [Other desktops](docs/other-desktops.md)
+- **From a git clone:** `git clone https://github.com/ialmajai/tuxwhisper.git && cd tuxwhisper && ./install.sh`
+
+### Try it
+
+Click into any text box, hold the dictation key, wait for the start sound, speak, and release.
+Nothing typed? See [Troubleshooting](docs/troubleshooting.md).
+
+> [!TIP]
+> F5, F3 and F6 replace page refresh, find-next and jump-to-address-bar in browsers and many
+> editors. Ctrl+R, Ctrl+G and Ctrl+L still do those, or pick other keys under **Keys**.
+
+### Optional: LLM cleanup
+
+The cleanup key needs [Ollama](https://ollama.com) and about 2 GB more GPU memory
+([set it up](docs/llm-cleanup.md#install)). Without them, it pastes the plain transcript.
+
+Ollama can also run on another machine: enter its address under **More settings → Ollama
+address** in the settings menu. Transcripts of cleanup takes then go to that machine
+([Security](docs/security.md#network)).
+
+## Upgrade
+
+```bash
+uv tool upgrade tuxwhisper && systemctl --user restart tuxwhisper
+```
+
+In a git clone, run `git pull`, then restart.
+
+If uv finds nothing to upgrade although a newer release is out, an older setup pinned the
+version. This reinstalls the latest with your GPU's build:
+
+```bash
+uv tool install --python 3.12 --reinstall tuxwhisper && tuxwhisper setup
+```
+
+## Uninstall
+
+```bash
+tuxwhisper uninstall           # in a git clone: ./uninstall.sh
+uv tool uninstall tuxwhisper   # removes the command itself; not in a git clone
+```
+
+It asks before removing the virtual keyboard rule. It keeps your settings, saved recordings
+and downloaded models, and lists where they are.
+
+## Documentation
+
+- [Manual install](docs/manual-install.md)
+- [LLM cleanup](docs/llm-cleanup.md)
+- [Saving recordings for fine-tuning](docs/saving-takes.md)
+- [Configuration](docs/configuration.md): settings menu, custom vocabulary, replacements, GPU and CPU modes
+- [Other desktops](docs/other-desktops.md)
+- [How it works](docs/how-it-works.md)
+- [Security](docs/security.md)
+- [Troubleshooting](docs/troubleshooting.md)
+
+## License
+
+[MIT](LICENSE) © 2026 Ibrahim Almajai.
