@@ -222,7 +222,7 @@ note "The first start downloads it (about 1.6 GB; the CPU model is smaller). Lat
 for i in $(seq 1 600); do
     log="$(journalctl --user -u tuxwhisper --since "$since" -o cat 2>/dev/null || true)"
     if grep -qx "ready" <<<"$log"; then
-        step 'Done. Click into any text box, hold the dictation key, wait until you hear the start sound or see “Recording…”, speak, and release.'
+        step 'Done. Click into any text box, tap the dictation key, wait until you hear the start sound or see “Recording…”, speak, and tap it again.'
         note "Settings: the settings key, or \"TuxWhisper Settings\" in your apps.  LLM cleanup: $DOCS/llm-cleanup.md"
         note "Not English, or an accent it mishears? Set Language in the settings."
         exit 0

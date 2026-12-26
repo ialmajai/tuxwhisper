@@ -455,3 +455,20 @@ def test_notices_left_open_by_a_crash_are_closed_on_start(monkeypatch):
     closed.clear()
     desktop.close_stale_notifications()
     assert closed == []  # once only
+
+
+@pytest.mark.parametrize("env, tools, xclip", [
+    ({"DISPLAY": ":0"}, "xclip wl-copy wl-paste", True),  # X11
+    ({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, "xclip wl-copy wl-paste", True),
+    ({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "KDE"}, "xclip wl-copy wl-paste", False),
+    ({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "KDE"}, "xclip", True),  # all there is
+    ({"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE"}, "xclip wl-copy wl-paste", True),  # KDE on X11
+    ({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-1", "XDG_CURRENT_DESKTOP": "sway"}, "xclip wl-copy wl-paste", False),
+    ({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-1"}, "xclip wl-copy wl-paste", False),  # Sway doesn't name itself
+    ({"WAYLAND_DISPLAY": "wayland-0"}, "xclip wl-copy wl-paste", False),  # no XWayland
+])
+def test_clipboard_tool_for_each_desktop(monkeypatch, env, tools, xclip):
+    """On Wayland, xclip can miss what Wayland apps copy, and they what it copies: on KDE a take put
+    back an old transcript, and on Sway it pasted the user's copied text instead of the transcript."""
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: name if name in tools.split() else None)
+    assert desktop.use_xclip(env) is xclip

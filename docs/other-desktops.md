@@ -19,12 +19,13 @@ Some desktops don't expand `~` in shortcut commands (GNOME's don't); write `/hom
 | Desktop | Binding | Hold to talk |
 |---|---|---|
 | GNOME | `tuxwhisper setup` binds them; change them under **Keys** in the settings menu | ✅ Yes |
-| KDE Plasma | System Settings → Shortcuts → Add New → Command | ❔ Untested |
+| KDE Plasma | System Settings → Shortcuts → Add New → Command | ❌ No: tap instead (tested on Plasma 6.8) |
 | Hyprland | `binde = , F5, exec, ~/.local/bin/tuxwhisper toggle` | ❔ Untested (`binde` repeats while held, so holding should work) |
 | Sway | `bindsym F5 exec ~/.local/bin/tuxwhisper toggle` | ✅ Yes (tested on Sway 1.12) |
 | i3 | `bindsym F5 exec --no-startup-id ~/.local/bin/tuxwhisper toggle` | ✅ Yes (tested on i3 4.25) |
 
-Where holding doesn't work, tap to start and tap again to stop.
+Where holding doesn't work, tap to start and tap again to stop. KDE runs a shortcut once however
+long you hold its key, so letting go doesn't stop the recording: tap the key again.
 
 The systemd service starts with `graphical-session.target`, which some window managers (i3,
 or Sway without extra setup) never start. On those, `./install.sh` skips the service and says

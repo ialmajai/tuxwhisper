@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tuxwhisper import store
@@ -376,9 +377,24 @@ def close_notification(nid: str | None) -> None:
             spawn(cmd)
 
 
-# xclip works on X11 and on Wayland desktops with XWayland (GNOME, KDE, most others);
-# wl-clipboard covers Wayland sessions without XWayland.
-USE_XCLIP = bool(os.environ.get("DISPLAY") and shutil.which("xclip"))
+# Desktops whose Wayland gives wl-clipboard no access from the background: it has to take the
+# focus from the user's window for a moment. xclip works there, through XWayland.
+FOCUS_ONLY_CLIPBOARD = {"GNOME", "X-Cinnamon", "Pantheon"}
+
+
+def use_xclip(env: Mapping[str, str]) -> bool:
+    """Whether to reach the clipboard with xclip (X11, and FOCUS_ONLY_CLIPBOARD) or with
+    wl-clipboard. Elsewhere on Wayland, XWayland's clipboard isn't always the desktop's: on
+    Plasma 6.8 a take "restored" an older transcript over the user's copied text, and on Sway
+    1.12 it pasted that copied text instead of the transcript."""
+    if not (env.get("DISPLAY") and shutil.which("xclip")):
+        return False
+    if not env.get("WAYLAND_DISPLAY") or FOCUS_ONLY_CLIPBOARD & set(env.get("XDG_CURRENT_DESKTOP", "").split(":")):
+        return True
+    return not (shutil.which("wl-copy") and shutil.which("wl-paste"))
+
+
+USE_XCLIP = use_xclip(os.environ)
 
 
 def read_cmd(selection: str, xclip_target: str, *wl_paste_args: str) -> list[str]:

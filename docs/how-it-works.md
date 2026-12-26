@@ -15,7 +15,7 @@
   builds a small client for this in `client-rs/`: it takes about 1 ms where starting Python
   takes 15 to 50. Without it, or when the daemon isn't running, the Python client does it.
 - **Typing:** Wayland doesn't let apps type into other windows, so TuxWhisper puts the
-  text on the clipboard (`xclip`, or `wl-clipboard` without XWayland) and presses the paste
+  text on the clipboard (`xclip` on X11 and GNOME, `wl-clipboard` on other Wayland desktops) and presses the paste
   key through a virtual keyboard (`/dev/uinput`). Shortly after, it restores your previous
   clipboard, images included (rich text comes back as plain text).
 - **Hold detection:** while you hold a key, the desktop re-runs the shortcut on auto-repeat.
