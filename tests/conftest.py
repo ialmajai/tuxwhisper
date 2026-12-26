@@ -39,6 +39,13 @@ def isolated(tmp_path, monkeypatch):
     yield
     for d in dictations:  # each one's thread pool (the cleanup model's warm-up)
         d.background.shutdown(wait=True)
+        if d.take is None:
+            continue
+        d.take.ended.set()  # a take the test left recording: its watcher ends
+        if d.take.long is not None:
+            d.take.long.stop()
+            if hasattr(d.take.long, "typer"):  # a take typed while spoken: its typer's thread too
+                d.take.long.typer.abort()
     dictations.clear()
     deadline = time.monotonic() + 5
     left = [t for t in threading.enumerate() if t not in threads_before and t.is_alive()]
@@ -99,6 +106,11 @@ class FakeModel:
         self.release_first.set()
 
     is_loaded = True
+    # What an engine says of itself (engine.SpeechModel); tests set them for the case at hand.
+    word_timestamps = False
+    vad_optional = True
+    takes_prompt = True
+    on_cpu = False
 
     def loaded(self):
         return self.is_loaded

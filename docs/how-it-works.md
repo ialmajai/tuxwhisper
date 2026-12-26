@@ -24,6 +24,11 @@
   (`systemctl --user restart tuxwhisper`) after changing them. Elsewhere it expects the first
   repeat within 0.7 s and the rest at least every 0.35 s; with slower repeats, tap to start
   and tap to stop.
+- **A take left recording:** after 30 s, "Recording…" shows how long the take has run, every
+  30 s. A tapped take that hears no speech for a minute stops by itself and types nothing
+  more, as the cursor may be in another window by then; its text is under Recent
+  transcripts. A held key is never stopped this way. The check uses Whisper's voice filter,
+  which can miss whispering: a whispered take over a minute long may stop too.
 
 ## Commands
 

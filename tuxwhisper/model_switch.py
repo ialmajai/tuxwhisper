@@ -13,8 +13,8 @@ def switch_asr_model(name):
     try:
         if subprocess.run(["systemctl", "--user", "is-active", "-q", store.APP]).returncode:
             return False
-        if store.waiting_path():  # the restarted daemon says when it's ready
-            with open(store.waiting_path(), "w"):
+        if path := store.waiting_path():  # the restarted daemon says when it's ready
+            with open(path, "w"):
                 pass
         subprocess.run(["systemctl", "--user", "restart", store.APP])
     except OSError:  # no systemd (or it can't run): the daemon picks the model up when it's next started
@@ -44,16 +44,9 @@ def start_download(name):
 def download_asr_model(name):
     """`tuxwhisper download`: fetch a speech model while the daemon keeps dictating with the
     current one, then switch to it, unless another model was picked in the meantime."""
-    size = engine.download_size(name)
-    nid = desktop.notify(f"Downloading the speech model {name}…", persistent=True,
-                         body="<i>" + (f"About {size}. " if size else "")
-                         + "Keep dictating; TuxWhisper switches when it's done.</i>")
+    nid = engine.download_notice(name, "Keep dictating; TuxWhisper switches when it's done.")
     try:
-        if engine.DEVICE == "vulkan":
-            engine.download_ggml(name)
-        else:
-            from faster_whisper.utils import download_model
-            download_model(name)
+        engine.download(name)
     except Exception as e:  # noqa: BLE001 - any failure: say so and keep the current model
         desktop.close_notification(nid)
         if store.pending_model() == name:

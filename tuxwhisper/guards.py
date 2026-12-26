@@ -10,6 +10,9 @@ from typing import Any
 # phrase ("God bless you" from a whispered "yes") or repeats its prompt; those are caught by
 # checking the transcript could have been said in the sound there is.
 MIN_SOUND = 0.2       # seconds of sound before a take counts as more than silence
+# Seconds of audio below which a take, or a part of one, isn't transcribed: too short to be
+# speech, and Whisper invents words for it.
+MIN_AUDIO = 0.3
 MAX_SYLLABLE_RATE = 8  # syllables per second of sound; fast speech is about 6-7
 # A heard take's text is only doubted beyond this: the count is rough, and a fast speaker's
 # real words must never be lost. A made-up sentence on a near-silent take is far beyond it.
@@ -40,6 +43,12 @@ def sound_seconds(audio: Any, rate: int = 16000) -> float:
     level = np.sqrt((frames ** 2).mean(axis=1)) + 1e-6
     threshold = max(SOUND_FLOOR, min(np.percentile(level, 10) * 3, SOUND_CAP))
     return float((level > threshold).sum()) * n / rate
+
+
+def has_speech(audio: Any, rate: int = 16000) -> bool:
+    """Whether Whisper's voice filter (Silero VAD) hears speech in audio."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    return bool(get_speech_timestamps(audio, VadOptions(min_speech_duration_ms=250), sampling_rate=rate))
 
 
 def stock_phrase(text: str) -> bool:

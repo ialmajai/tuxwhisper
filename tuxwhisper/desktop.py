@@ -312,17 +312,24 @@ def muted_path():
 _tracked_lock = threading.Lock()
 
 
+def tracked_ids(path: str | None) -> list[str]:
+    """The IDs in a runtime file that track_ids keeps; none without the file."""
+    if not path:
+        return []
+    try:
+        with open(path) as f:
+            return f.read().split()
+    except FileNotFoundError:
+        return []
+
+
 def track_ids(path: str | None, ids: list[str], add: bool) -> None:
     """Add ids to, or remove them from, a runtime file of IDs that a daemon which dies
     mid-take leaves for its next start to clean up."""
     if not ids or not path:
         return
     with _tracked_lock:
-        try:
-            with open(path) as f:
-                kept = set(f.read().split())
-        except FileNotFoundError:
-            kept = set()
+        kept = set(tracked_ids(path))
         kept = kept | set(ids) if add else kept - set(ids)
         with open(path, "w") as f:
             f.write("\n".join(sorted(kept)))
@@ -335,13 +342,7 @@ def track_muted(streams: list[str], muted: bool) -> None:
 
 def unmute_stale_streams() -> None:
     """Unmute the streams a daemon that died mid-take left muted."""
-    path = muted_path()
-    try:
-        with open(path) as f:
-            ids = f.read().split()
-    except (FileNotFoundError, TypeError):
-        return
-    mute_streams(ids, False)
+    mute_streams(tracked_ids(muted_path()), False)
 
 
 def open_notifications_path():
@@ -355,13 +356,8 @@ def track_notification(nid, open_):
 
 
 def close_stale_notifications() -> None:
-    path = open_notifications_path()
-    try:
-        with open(path) as f:
-            for nid in f.read().split():
-                close_notification(nid)
-    except (FileNotFoundError, TypeError):
-        pass
+    for nid in tracked_ids(open_notifications_path()):
+        close_notification(nid)
 
 
 def close_notification(nid: str | None) -> None:

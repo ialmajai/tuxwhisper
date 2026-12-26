@@ -77,15 +77,19 @@ def llm_keep_alive() -> int | str:
     return -1 if minutes < 0 else f"{minutes}m"
 
 
+def with_tag(model: str) -> str:
+    """A model's name as Ollama lists it: one named without a tag gets ":latest". A tag comes
+    after the last "/": the colon in a registry's host:port isn't one."""
+    return model if ":" in model.rsplit("/", 1)[-1] else model + ":latest"
+
+
 def rewrite_model_on_gpu() -> bool:
     """Load the rewrite model if needed; True if it sits entirely in GPU memory.
 
     Running on the CPU makes cleanup slow, so a model that doesn't fit is not used.
     """
     model = mode_model()
-    # Ollama lists a model with its tag; one named without gets ":latest". A tag comes after the
-    # last "/": the colon in a registry's host:port isn't one.
-    name = model if ":" in model.rsplit("/", 1)[-1] else model + ":latest"
+    name = with_tag(model)
     def loaded():
         return next((m for m in ollama("/api/ps")["models"] if m["name"] == name), None)
     m = loaded()
@@ -181,7 +185,8 @@ def llm_cleanup(text: str, lang: str, on_gpu: bool | None = None) -> tuple[str, 
             log.info("rewrite skipped: model doesn't fit in GPU memory")
             return text, NO_GPU_MEMORY
         system = REWRITE_SYSTEM.replace("{task}", rewrite_task(text)).replace(
-            "{language}", store.LANGUAGES.get(lang, f"the language with code {lang!r}"))
+            "{language}", store.LANGUAGES.get(lang, f"the language with code {lang!r}") if lang
+            else "the same language")  # Parakeet doesn't say which it heard
         ctx = context_size(system, text)
         if ctx is None:
             log.info(f"rewrite skipped: {len(text)} characters is too long")

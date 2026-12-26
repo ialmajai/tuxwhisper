@@ -53,6 +53,10 @@ class Settings:
     # Transcribe takes over 20 s in parts while they're still being recorded, so the text comes
     # sooner after the key's release.
     stream_long_takes: bool = True
+    # Type the dictation key's words while you speak, and correct each sentence once it ends.
+    # Off by default: it pastes many times a take, and a correction erases with BackSpace,
+    # so the cursor has to stay put until the take ends.
+    live_typing: bool = False
     # Minutes the mic stays open after a take, so the next one starts recording at once instead
     # of after the 0.1-0.5 s it takes to open; 0 releases it after every take. Audio between
     # takes is dropped as it arrives, but the desktop's mic indicator stays on.
@@ -90,8 +94,9 @@ class Settings:
             if not isinstance(s[key], int) or isinstance(s[key], bool) or s[key] < low:
                 s[key] = default[key]
         s["mic_open_minutes"] = max(s["mic_open_minutes"], 0)
-        if not isinstance(s["stream_long_takes"], bool):
-            s["stream_long_takes"] = default["stream_long_takes"]
+        for key in ("stream_long_takes", "live_typing"):
+            if not isinstance(s[key], bool):
+                s[key] = default[key]
         if s["language"] not in LANGUAGES:  # also catches a wrong type from a hand-edited config
             s["language"] = default["language"]
         s["ollama_url"] = server_url(s["ollama_url"]) or default["ollama_url"]

@@ -128,6 +128,22 @@ def test_setting_a_language_an_english_only_model_can_t_hear_asks_first(monkeypa
     assert all("--question" in a for a in asked)
 
 
+@pytest.mark.parametrize("language, asks", [("de", False), ("", False), ("ar", True)])
+def test_parakeet_with_a_language_it_doesn_t_know_asks_first(monkeypatch, language, asks):
+    asked = []
+    monkeypatch.setattr(desktop, "zenity", lambda *args: asked.append(args[-1]))
+    assert menu.confirm_language(menu.engine.PARAKEET, language, "Speech model") is not asks
+    assert [("25 European languages only, so Arabic" in a) for a in asked] == [True] * asks
+
+
+@pytest.mark.parametrize("model, on, shown", [
+    ("small", True, "On"), ("parakeet-v3", True, "On (not with this model)"), ("parakeet-v3", False, "Off")])
+def test_live_typing_says_when_the_speech_model_can_t_do_it(model, on, shown):
+    store.save_settings({"asr_model": model, "live_typing": on})
+    row = next(r for r in menu.MORE_SETTINGS if r.key == "live_typing")
+    assert row.value(store.settings()) == shown
+
+
 def test_picking_an_english_only_model_with_another_language_set_asks_first(monkeypatch):
     store.save_settings({"language": "fr"})
     monkeypatch.setattr(menu.engine, "model_downloaded", lambda name: True)
@@ -334,6 +350,15 @@ def test_model_for_a_cleanup_style_is_set_or_removed_for_that_style_only(monkeyp
     monkeypatch.setattr(menu, "ollama_models", lambda: ["llama3.1:latest", "qwen3:8b"])
     monkeypatch.setattr(desktop, "pick", lambda title, options, current: picked)
     assert menu.edit_mode_model(store.settings()) == saved
+
+
+def test_cleanup_model_from_a_registry_with_a_port_is_marked_as_the_current_one(monkeypatch):
+    store.save_settings({"rewrite_model": "registry:5000/llama3.2"})  # no tag: the colon is the port's
+    monkeypatch.setattr(menu, "ollama_models", lambda: ["registry:5000/llama3.2:latest"])
+    current = []
+    monkeypatch.setattr(desktop, "pick", lambda title, options, now: current.append(now))
+    menu.edit_rewrite_model(store.settings())
+    assert current == ["registry:5000/llama3.2:latest"]
 
 
 def test_cleanup_models_say_so_when_ollama_can_t_be_reached(monkeypatch):

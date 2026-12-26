@@ -1,9 +1,11 @@
 """Tests for the speech models: whispered words, GPU memory and language detection."""
 import io
+import sys
 import types
 import urllib.error
 
 import httpx2
+import numpy as np
 import pytest
 from conftest import (
     FakeModel,
@@ -471,3 +473,85 @@ def test_take_after_none_fitted_loads_the_default_not_a_broken_choice(monkeypatc
     monkeypatch.setattr(engine, "load_whisper", lambda name, device="cuda": tried.append(name) or FakeModel())
     assert m.ensure_loaded()
     assert tried == [engine.default_asr_model()]
+
+
+def test_cpu_fallback_that_downloads_its_model_says_so_once(monkeypatch):
+    shown = []
+    monkeypatch.setattr(desktop, "notify", lambda msg, **kw: shown.append(msg) or str(len(shown)))
+    monkeypatch.setattr(engine, "model_downloaded", lambda name: False)
+    monkeypatch.setattr(engine, "FasterWhisperModel", lambda name, device=None: FakeModel())
+    monkeypatch.setattr(engine, "DEVICE", "cuda")
+    assert engine.load_on_cpu() is not None
+    assert [m for m in shown if m.startswith("Downloading")] == ["Downloading the speech model small…"]
+
+
+def fake_parakeet(monkeypatch):
+    """engine.Parakeet over a fake onnx_asr, and the list of the parts it's given."""
+    parts = []
+    model = types.SimpleNamespace(recognize=lambda audio, sample_rate: parts.append(audio) or "One two.")
+    monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=lambda *a, **k: model))
+    monkeypatch.setattr(engine, "fetch_parakeet", lambda: "/models/parakeet")
+    return engine.Parakeet(), parts
+
+
+def test_parakeet_splits_a_long_take_at_its_quietest_spots(monkeypatch):
+    """Its memory grows with the square of the length (10 GB for 6 minutes)."""
+    model, parts = fake_parakeet(monkeypatch)
+    audio = np.full(70 * store.RATE, 0.1, dtype=np.float32)
+    audio[20 * store.RATE:int(20.3 * store.RATE)] = 0  # the pauses
+    audio[45 * store.RATE:int(45.3 * store.RATE)] = 0
+    segments, _ = model.transcribe(audio)
+    assert [round(len(p) / store.RATE, 2) for p in parts] == [20.05, 25.05, 24.9]
+    assert np.array_equal(np.concatenate(parts), audio)  # nothing lost or said twice
+    assert engine.text_of(segments) == "One two. One two. One two."
+
+
+def test_parakeet_runs_on_the_cpu_with_a_full_gpu(monkeypatch):
+    monkeypatch.setattr(engine, "DEVICE", "cuda")
+    monkeypatch.setattr(engine, "free_gpu_gb", lambda: 0.0)
+    monkeypatch.setattr(engine, "model_downloaded", lambda name: True)
+    fake, _ = fake_parakeet(monkeypatch)
+    store.save_settings({"asr_model": engine.PARAKEET})
+    model, name, replaced = engine.load_model()
+    assert type(model) is type(fake) and (name, replaced) == (engine.PARAKEET, None)
+
+
+def test_parakeet_never_stands_in_for_a_whisper_model(monkeypatch):
+    """It's as small as `small`, but wouldn't know the user's vocabulary or, maybe, language."""
+    fake_gpu(monkeypatch, [0.0], [])
+    tried = []
+    engine.load_smaller("large-v3", tried)
+    assert "small" in tried and engine.PARAKEET not in tried
+
+
+def test_parakeet_take_with_no_language_set_is_heard_once(monkeypatch):
+    """It can't say which language it heard; the cleanup is then told to keep the transcript's."""
+    model, parts = fake_parakeet(monkeypatch)
+    models = engine.ModelManager(model, engine.PARAKEET)
+    audio = np.full(2 * store.RATE, 0.1, dtype=np.float32)
+    store.save_settings({"language": ""})
+    assert models.transcribe(audio, store.settings()) == ("One two.", "")
+    assert len(parts) == 1  # the first take too, whose prompt is guessed to be English
+
+
+def test_parakeet_is_offered_only_with_its_library(monkeypatch):
+    assert engine.PARAKEET in [m[0] for m in engine.asr_models()]
+    monkeypatch.setattr(engine.importlib.util, "find_spec", lambda name: None)
+    assert engine.PARAKEET not in [m[0] for m in engine.asr_models()]
+
+
+@pytest.mark.parametrize("missing", [None, "encoder-model.int8.onnx"])
+def test_parakeet_counts_as_downloaded_with_all_its_files(monkeypatch, missing):
+    import huggingface_hub
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda repo, f: None if f == missing else f"/x/{f}")
+    assert engine.model_downloaded(engine.PARAKEET) is (missing is None)
+
+
+def test_words_of_the_style_prompt_are_kept_from_a_model_that_never_saw_it(monkeypatch):
+    """Whisper says its prompt back on near-silence; Parakeet gets none, so they were spoken."""
+    model, parts = fake_parakeet(monkeypatch)
+    model.model.recognize = lambda audio, sample_rate: parts.append(audio) or "This is a sentence."
+    store.save_settings({"language": "en"})
+    audio = np.full(2 * store.RATE, 0.1, dtype=np.float32)
+    assert engine.ModelManager(model, engine.PARAKEET).transcribe(audio, store.settings()) == ("This is a sentence.", "en")
+    assert len(parts) == 1  # nor run again without a prompt it doesn't have

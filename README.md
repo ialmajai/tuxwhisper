@@ -64,7 +64,8 @@ You need:
 - About 1.6 GB of disk for the speech model, downloaded on the first start, then used offline
 - A GPU with about 1.5 GB of free memory: NVIDIA (CUDA), or AMD or Intel
   ([Vulkan](docs/configuration.md#amd-and-intel-gpus-vulkan), not yet tested on those).
-  No GPU? TuxWhisper runs on the CPU too, at lower speed.
+  No GPU? TuxWhisper runs on the CPU too, at lower speed; [Parakeet](docs/configuration.md#parakeet)
+  is a faster model for it.
 
 No uv yet? Its official installer:
 

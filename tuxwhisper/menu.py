@@ -23,8 +23,8 @@ def keys_menu():
                    f"settings. See {store.DOCS}other-desktops.md for each desktop.")
             return
         ours = {cmd: desktop.our_shortcut(shortcuts, cmd) for cmd in desktop.KEY_ACTIONS}
-        rows = [x for cmd, label in desktop.KEY_ACTIONS.items()
-                for x in (cmd, label, desktop.key_label(ours[cmd][1]) if ours[cmd] else "not bound")]
+        keys = {cmd: desktop.key_label(found[1]) if found else None for cmd, found in ours.items()}
+        rows = [x for cmd, label in desktop.KEY_ACTIONS.items() for x in (cmd, label, keys[cmd] or "not bound")]
         cmd = desktop.zenity("--list", "--title=Keys", *desktop.fit(("Action", "Key"), zip(rows[1::3], rows[2::3])),
                      "--text=Pick an action to change its key.", "--column=cmd", "--column=Action",
                      "--column=Key", "--hide-column=1", "--print-column=1",
@@ -32,9 +32,9 @@ def keys_menu():
         if not cmd:
             return
         cmd = cmd.split("|")[0]
-        path = ours[cmd][0] if ours[cmd] else None
-        picked = desktop.pick(f"Key: {desktop.KEY_ACTIONS[cmd]}", [*desktop.KEY_SUGGESTIONS, "Other…"],
-                      desktop.key_label(ours[cmd][1]) if ours[cmd] else None)
+        found = ours[cmd]
+        path = found[0] if found else None
+        picked = desktop.pick(f"Key: {desktop.KEY_ACTIONS[cmd]}", [*desktop.KEY_SUGGESTIONS, "Other…"], keys[cmd])
         if picked == "Other…":
             picked = desktop.zenity("--entry", f"--title=Key: {desktop.KEY_ACTIONS[cmd]}",
                             "--text=Type a key or combination, e.g. F6, Ctrl+Alt+D or Super+Space:")
@@ -63,7 +63,10 @@ def with_service_env():
     except (OSError, subprocess.TimeoutExpired):  # no systemd, or it can't run: use our own environment
         return
     env = dict(os.environ, TUXWHISPER_SERVICE_ENV="1")
-    env.update(item.split("=", 1) for item in shlex.split(r.stdout) if "=" in item)
+    for item in shlex.split(r.stdout):
+        name, eq, value = item.partition("=")
+        if eq:
+            env[name] = value
     os.execve(sys.executable, [sys.executable, "-P", "-m", store.APP, "settings"], env)
 
 
@@ -82,7 +85,7 @@ def pick_asr_model(current):
     if not picked or labels[picked] in (current, pending):
         return
     name = labels[picked]
-    if not confirm_english_only(name, store.settings().language, "Speech model"):
+    if not confirm_language(name, store.settings().language, "Speech model"):
         return
     if engine.model_downloaded(name):
         store.set_pending_model(None)  # a download in progress finishes, but won't switch away from this
@@ -198,19 +201,16 @@ class Setting:
     after: Callable[[], None] | None = None
 
 
-def english_only(model: str) -> bool:
-    """Whether a speech model understands English only (the distil ones)."""
-    return engine.short_name(model).startswith("distil")
-
-
-def confirm_english_only(model: str, language: str, title: str) -> bool:
-    """Whether to go on with model and language together when the model is English-only and
-    the language is another: asks, as the speech would come out wrong. True otherwise."""
-    if not english_only(model) or language in ("", "en"):
+def confirm_language(model: str, language: str, title: str) -> bool:
+    """Whether to go on with model and language together when the model doesn't understand the
+    language: asks, as the speech would come out wrong. True otherwise."""
+    known = engine.model_languages(model)
+    if known is None or not language or language in known:
         return True
     name = store.LANGUAGES.get(language, language)
+    only = "English" if len(known) == 1 else f"{len(known)} European languages"
     return desktop.zenity("--question", f"--title={title}",
-                          f"--text={engine.short_name(model)} understands English only, so {name} speech "
+                          f"--text={engine.short_name(model)} understands {only} only, so {name} speech "
                           f"would come out wrong.\n\nUse them together anyway?") is not None
 
 
@@ -218,7 +218,7 @@ def edit_language(s):
     names = {"auto-detect": "", **{f"{n} ({c})": c for c, n in store.LANGUAGES.items()}}
     current = next((n for n, c in names.items() if c == s.language), "auto-detect")
     picked = desktop.pick("Language", list(names), current)
-    if not picked or not confirm_english_only(s.asr_model or engine.default_asr_model(), names[picked], "Language"):
+    if not picked or not confirm_language(s.asr_model or engine.default_asr_model(), names[picked], "Language"):
         return None
     return {"language": names[picked]}
 
@@ -319,8 +319,7 @@ def edit_rewrite_model(s):
     models = ollama_models()
     if not models:
         return None
-    current = s.rewrite_model
-    picked = desktop.pick("Cleanup model", models, current if ":" in current else current + ":latest")
+    picked = desktop.pick("Cleanup model", models, llm.with_tag(s.rewrite_model))
     return {"rewrite_model": picked} if picked else None
 
 
@@ -362,6 +361,20 @@ def show_history(s):
             desktop.notify("Couldn't copy it", level="error", body="Is xclip or wl-clipboard installed?")
 
 
+def switch(key):
+    """An on/off setting's editor: it turns it the other way."""
+    return lambda s: {key: not getattr(s, key)}
+
+
+def on_off(key):
+    return lambda s: "On" if getattr(s, key) else "Off"
+
+
+def live_typing_label(s):
+    """On or Off, saying so when it's on with Parakeet, which can't do it."""
+    return "On (not with this model)" if s.live_typing and s.asr_model == engine.PARAKEET else on_off("live_typing")(s)
+
+
 def action(fn):
     """A row that runs fn (a dialog of its own) and saves nothing here."""
     def run(s):
@@ -383,7 +396,7 @@ SETTINGS = [
             "The language you speak; fixed avoids misdetection on short clips"),
     Setting("asr_model", "Speech model", lambda s: s.asr_model or engine.short_name(engine.default_asr_model()),
             lambda s: pick_asr_model(s.asr_model),  # returns None: it saves and restarts itself
-            "The Whisper model: bigger is more accurate, smaller is faster"),
+            "The Whisper model (bigger is more accurate, smaller is faster), or Parakeet"),
     Setting("vocab", "Vocabulary", lambda s: "Edit…", edit_file(store.VOCAB, "Vocabulary", store.VOCAB_HEADER),
             "Names and jargon Whisper should spell right (English)"),
     Setting("replacements", "Replacements", lambda s: "Edit…",
@@ -393,10 +406,10 @@ SETTINGS = [
             "What LLM cleanup does: clean up, fix grammar, email, bullet points…"),
     Setting("keys", "Keys", lambda s: keys_summary(), action(lambda: keys_menu()),
             "The keys for dictation, cleanup, saving, correcting and this menu"),
-    Setting("sounds", "Sounds", lambda s: "On" if s.sounds else "Off", lambda s: {"sounds": not s.sounds},
+    Setting("sounds", "Sounds", on_off("sounds"), switch("sounds"),
             "Beep when recording starts and stops"),
     Setting("more", "More settings", lambda s: "Open…", action(lambda: settings_list(MORE_SETTINGS, more=True)),
-            "Memory use, the microphone, cleanup models and Ollama, the paste key and sound volume"),
+            "Memory use, the microphone, typing as you speak, cleanup models and Ollama, the paste key and sound volume"),
 ]
 # The rest, behind More settings: memory and the mic, LLM cleanup, then pasting and sound.
 MORE_SETTINGS: list[Setting] = [
@@ -408,6 +421,8 @@ MORE_SETTINGS: list[Setting] = [
             "Free the cleanup model's GPU memory after a while; reloading takes a few seconds"),
     Setting("mic_open_minutes", "Microphone", lambda s: mic_label(s.mic_open_minutes), edit_mic_open,
             "Kept open, recording starts at once (the mic indicator stays on; nothing is recorded)"),
+    Setting("live_typing", "Type as you speak", live_typing_label, switch("live_typing"),
+            "Type words while you talk and correct each sentence as it ends; keep the cursor put (NVIDIA)"),
     Setting("rewrite_model", "Cleanup model", lambda s: s.rewrite_model, edit_rewrite_model,
             "The Ollama model used for LLM cleanup"),
     Setting("mode_model", "Model for {mode}", lambda s: s.mode_models.get(llm.current_mode(), "same as cleanup model"),
@@ -424,7 +439,7 @@ MORE_SETTINGS: list[Setting] = [
     Setting("sound_volume", "Sound volume", lambda s: f"{s.sound_volume}%", edit_sound_volume,
             "How loud the beeps are", after=lambda: desktop.sound("device-added")),  # a preview
     Setting("mute_others", "Other sounds while recording", lambda s: "Muted" if s.mute_others else "Left playing",
-            lambda s: {"mute_others": not s.mute_others},
+            switch("mute_others"),
             "Mute music, radio or a video while you dictate; back on after. Also mutes a call."),
 ]
 

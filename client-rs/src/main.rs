@@ -5,7 +5,7 @@
 //! `$TUXWHISPER_CMD <command>`, with TUXWHISPER_SLOW=1 so the wrapper doesn't come back here.
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -21,13 +21,13 @@ const COMMANDS: [&str; 3] = ["toggle", "rewrite", "save"];
 /// stopped accepting, and would otherwise wait for it with no limit.
 const CONNECT_WAIT: Duration = Duration::from_secs(1);
 
-/// Whether the daemon got the command. Ok(false): it couldn't be reached or the command
-/// couldn't be sent, so the Python client may safely try again. Once sent, the command is
-/// never sent twice (a second toggle would undo the first), even if the reply is slow.
-fn send(cmd: &str) -> io::Result<bool> {
+/// Whether the daemon got the command. false: it couldn't be reached or the command couldn't
+/// be sent, so the Python client may safely try again. Once sent, the command is never sent
+/// twice (a second toggle would undo the first), even if the reply is slow.
+fn send(cmd: &str) -> bool {
     // Empty counts as unset, as in the Python client: "" would make the socket path relative.
     let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|r| !r.is_empty()) else {
-        return Ok(false);
+        return false;
     };
     let path = PathBuf::from(runtime).join("tuxwhisper.sock");
     let (tx, rx) = mpsc::channel();
@@ -36,24 +36,26 @@ fn send(cmd: &str) -> io::Result<bool> {
     // recv_timeout returns at once.
     let _ = thread::Builder::new().spawn(move || tx.send(UnixStream::connect(path)));
     let Ok(Ok(mut sock)) = rx.recv_timeout(CONNECT_WAIT) else {
-        return Ok(false);
+        return false;
     };
-    sock.set_write_timeout(Some(Duration::from_secs(5)))?;
-    sock.set_read_timeout(Some(Duration::from_secs(5)))?;
-    if sock.write_all(cmd.as_bytes()).is_err() {
-        return Ok(false);
+    let wait = Some(Duration::from_secs(5));
+    if sock.set_write_timeout(wait).is_err()
+        || sock.set_read_timeout(wait).is_err()
+        || sock.write_all(cmd.as_bytes()).is_err()
+    {
+        return false;
     }
     // The command is sent: the daemon acts on it without waiting for the end of the stream.
     let _ = sock.shutdown(Shutdown::Write);
     let _ = sock.read(&mut [0u8; 16]); // the daemon answers by closing the connection
-    Ok(true)
+    true
 }
 
 fn main() {
     // args_os: an argument that isn't UTF-8 goes to the Python client, rather than panicking.
     let cmd = env::args_os().nth(1);
     let cmd = cmd.as_ref().and_then(|c| c.to_str()).unwrap_or_default();
-    if COMMANDS.contains(&cmd) && matches!(send(cmd), Ok(true)) {
+    if COMMANDS.contains(&cmd) && send(cmd) {
         return;
     }
     let Some(python_client) = env::var_os("TUXWHISPER_CMD") else {

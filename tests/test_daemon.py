@@ -5,6 +5,7 @@ import threading
 import types
 from pathlib import Path
 
+import conftest
 import numpy as np
 import pytest
 from conftest import (
@@ -23,7 +24,7 @@ from conftest import (
     wait_until,
 )
 
-from tuxwhisper import daemon, desktop, engine, llm, pipeline, store
+from tuxwhisper import daemon, desktop, engine, guards, llm, pipeline, store
 
 
 def test_overlapping_takes_keep_their_own_mode(monkeypatch):
@@ -48,7 +49,7 @@ def test_microphone_failure_does_not_wedge(monkeypatch):
     d = make_dictation(monkeypatch)
     FakeStream.fail_start = True
     d.toggle()
-    assert d.stream is None
+    assert d.take is None
     assert any("microphone" in m.lower() for m in notified)
     FakeStream.fail_start = False
     d.toggle()                                 # the next press records normally
@@ -198,11 +199,11 @@ def test_mic_error_on_stop_does_not_wedge(monkeypatch):
     d.toggle()
     def broken():
         raise OSError("device unplugged")
-    d.stream.stop = broken
+    d.mic.stop = broken
     closed = []
-    d.stream.close = lambda: closed.append(True)
+    d.mic.close = lambda: closed.append(True)
     d.toggle()
-    assert d.stream is None and closed  # its handle isn't leaked
+    assert d.take is None and d.mic is None and closed  # its handle isn't leaked
 
 
 def test_retype_refuses_while_a_take_is_in_flight(monkeypatch):
@@ -243,17 +244,17 @@ def test_press_right_after_a_hold_ends_starts_a_new_take(monkeypatch):
     monkeypatch.setattr(daemon.time, "monotonic", lambda: clock[0])
 
     d.press()  # the key goes down: a take starts
-    wait_until(lambda: d.stream is not None)
+    wait_until(lambda: d.take is not None)
     for t in (100.5, 100.6, 100.7):  # GNOME's auto-repeat while the key is held
         clock[0] = t
         d.press()
     assert d.held
     clock[0] = 101.1  # no repeat for RELEASE_GAP: the key was let go
     d.check_release()
-    wait_until(lambda: d.stream is None)
+    wait_until(lambda: d.take is None)
     clock[0] = 101.3  # pressed again within REPEAT_WINDOW of the last repeat
     d.press()
-    wait_until(lambda: d.stream is not None)  # a new take, not a repeat of the old one
+    wait_until(lambda: d.take is not None)  # a new take, not a repeat of the old one
     d.toggle()
 
 
@@ -266,14 +267,14 @@ def test_held_take_drops_the_audio_recorded_after_the_key_was_let_go(monkeypatch
     transcribe = d.models.model.transcribe
     monkeypatch.setattr(d.models.model, "transcribe", lambda audio, **k: heard.append(len(audio)) or transcribe(audio, **k))
     d.press()
-    # The stream is set before the mic starts, and its first second arrives on start: wait for
+    # The take is set before the mic starts, and its first second arrives on start: wait for
     # it, or it lands after `recorded` is counted below.
-    wait_until(lambda: sum(len(c) for c in d.chunks) >= store.RATE)
+    wait_until(lambda: d.take is not None and sum(len(c) for c in d.take.chunks) >= store.RATE)
     for t in (100.5, 100.6, 100.7):  # auto-repeat while held
         clock[0] = t
         d.press()
     d._capture(np.zeros((store.RATE, 1), dtype=np.float32))
-    recorded = sum(len(c) for c in d.chunks)
+    recorded = sum(len(c) for c in d.take.chunks)
     clock[0] = 101.1  # the release is noticed RELEASE_GAP after the last repeat
     d.check_release()
     wait_until(lambda: d.pasted)
@@ -311,17 +312,17 @@ def test_tap_to_stop_while_the_mic_is_still_opening_stops_the_take(monkeypatch):
     clock[0] = 100.3
     d.press()  # tap again, before the mic is open
     go_on.set()
-    wait_until(lambda: d.stream is not None)
+    wait_until(lambda: d.take is not None)
     clock[0] = 100.7  # no more presses: the watcher ends it
     d.check_release()
-    wait_until(lambda: d.stream is None)  # stopped, not left recording until the next press
+    wait_until(lambda: d.take is None)  # stopped, not left recording until the next press
     wait_until(lambda: d.pasted == ["take1"])  # and its take done before the test's stubs go
 
 
 def test_start_beep_waits_for_the_mic_s_first_audio(monkeypatch):
     d = make_dictation(monkeypatch)
     beeps = []
-    monkeypatch.setattr(desktop, "sound", lambda name: beeps.append((name, len(d.chunks))))
+    monkeypatch.setattr(desktop, "sound", lambda name: beeps.append((name, len(d.take.chunks))))
     d.toggle()
     assert beeps == [("device-added", 1)]  # not before audio arrives: words after it are kept
 
@@ -336,7 +337,7 @@ def test_stop_before_recording_notice_closes_it(monkeypatch):
             return "42"
     monkeypatch.setattr(desktop, "notify", slow_notify)
     d.toggle()
-    assert "42" in closed and d.indicator is None
+    assert "42" in closed and d.take is None
 
 
 def test_recording_notice_becomes_transcribing_and_is_closed(monkeypatch):
@@ -387,7 +388,7 @@ def test_no_model_switch_while_recording(monkeypatch):
     d.models.fallback_from = "large-v3-turbo"
     loads = []
     fake_gpu(monkeypatch, [4.0], loads)
-    d.stream = object()
+    d.take = pipeline.TakeContext([])
     d.restore_preferred_model()
     assert loads == []
 
@@ -738,7 +739,7 @@ def kept_open_dictation(monkeypatch, minutes):
     monkeypatch.setattr(d.models, "can_stream", lambda: False)
     CountingStream.opened = 0
     d.sd = types.SimpleNamespace(InputStream=CountingStream)
-    monkeypatch.setattr(d.live, "wait", lambda timeout=None: True)  # audio is fed by hand, after the beep
+    d.MIC_WAIT = 0  # audio is fed by hand, after the beep
     return d
 
 
@@ -752,11 +753,10 @@ def test_mic_kept_open_drops_audio_between_takes_and_reuses_the_mic(monkeypatch)
     speak(d)
     d.toggle()
     mic = d.mic
-    assert d.stream is None and mic is not None and not mic.closed  # still open after the take
+    assert d.take is None and mic is not None and not mic.closed  # still open after the take
     speak(d)  # between takes: dropped as it arrives
-    assert d.chunks == []
     d.toggle()  # the next take records from the open mic: nothing to wait for
-    assert CountingStream.opened == 1 and d.stream is mic
+    assert CountingStream.opened == 1 and d.mic is mic and d.take.chunks == []
     speak(d)
     d.toggle()
     assert d.pasted == ["take1", "take2"]
@@ -803,42 +803,42 @@ def test_late_recording_notice_of_an_old_take_does_not_take_over_the_next(monkey
     monkeypatch.setattr(desktop, "close_notification", lambda nid: closed.append(nid))
     monkeypatch.setattr(desktop, "notify", lambda msg, **kw: "old" if msg == "Recording…" else None)
     with d.lock:
-        old_token = d._start(False)
+        old = d._start(False)
         d._stop(None)
-        d._start(False)  # the next take, on the same mic object
-    d.live.set()
-    d._announce(old_token, False)  # the first take's notice, shown late
-    assert d.indicator is None and closed == ["old"]
+        new = d._start(False)  # the next take, on the same mic object
+    d._announce(old)  # the first take's notice, shown late
+    assert old.indicator is None and new.indicator is None and closed == ["old"]
 
 
-class StopsOnStreamRead(daemon.Dictation):
-    """A Dictation where the mic's callback is preempted as it reads self.stream, and _stop
-    runs there (clears the stream, swaps the chunk list) before the callback goes on."""
+class StopsOnTakeRead(daemon.Dictation):
+    """A Dictation where the mic's callback is preempted as it reads self.take, and the take
+    stops and the next one starts before the callback goes on."""
     swap = False
 
     @property
-    def stream(self):
-        stream = self.__dict__["stream"]
+    def take(self):
+        take = self.__dict__["take"]
         if self.swap:
             self.swap = False
-            self.__dict__["stream"] = None
-            self.chunks = []
-        return stream
+            self.__dict__["take"] = pipeline.TakeContext([])
+        return take
 
-    @stream.setter
-    def stream(self, value):
-        self.__dict__["stream"] = value
+    @take.setter
+    def take(self, value):
+        self.__dict__["take"] = value
 
 
 def test_block_arriving_as_the_take_stops_goes_to_that_take(monkeypatch):
-    d = StopsOnStreamRead(engine.ModelManager(FakeModel()), types.SimpleNamespace(InputStream=FakeStream),
+    d = StopsOnTakeRead(engine.ModelManager(FakeModel()), types.SimpleNamespace(InputStream=FakeStream),
                           kbd=None, ec=None)
     d.refresh_hint = lambda: None
+    conftest.dictations.append(d)  # its take is left recording: the fixture ends it
     d.toggle()  # recording: one block so far
-    old = d.chunks
+    old = d.take
     d.swap = True
     d._capture(np.zeros((160, 1), dtype=np.float32))
-    assert len(old) == 2 and d.chunks == []  # the block joined the take that stopped, not the next
+    old.ended.set()  # it was swapped out, not stopped: its watcher ends here
+    assert len(old.chunks) == 2 and d.take.chunks == []  # the block joined the take that stopped, not the next
 
 
 def test_text_is_pasted_before_the_transcribing_notice_is_closed(monkeypatch):
@@ -880,12 +880,12 @@ def test_other_sounds_are_muted_while_recording_when_asked(monkeypatch):
     assert calls == []  # off by default: a call being dictated into must keep its sound
     store.save_settings({"mute_others": True})
     d.toggle()
-    assert calls == [(("7313",), True)] and d.muted == ["7313"]
+    assert calls == [(("7313",), True)] and d.take.muted == ["7313"]
     d.toggle()
     for t in threading.enumerate():  # the unmute runs off the take's path
         if t is not threading.current_thread() and t.daemon:
             t.join(2)
-    assert calls == [(("7313",), True), (("7313",), False)] and d.muted == []
+    assert calls == [(("7313",), True), (("7313",), False)]
 
 
 def test_a_take_stopped_before_its_streams_were_muted_gets_them_back(monkeypatch):
@@ -893,8 +893,9 @@ def test_a_take_stopped_before_its_streams_were_muted_gets_them_back(monkeypatch
     the take first, and then the streams must not stay muted."""
     d = make_dictation(monkeypatch)
     calls = fake_streams(monkeypatch, ["7313"])
-    d._mute_others(object())  # for a take that is no longer d.take: it stopped meanwhile
-    assert calls == [(("7313",), True), (("7313",), False)] and d.muted == []
+    stopped = pipeline.TakeContext([])  # no longer d.take: it stopped meanwhile
+    d._mute_others(stopped)
+    assert calls == [(("7313",), True), (("7313",), False)] and stopped.muted == []
 
 
 def test_failed_mic_start_closes_the_stream(monkeypatch):
@@ -903,7 +904,7 @@ def test_failed_mic_start_closes_the_stream(monkeypatch):
     monkeypatch.setattr(FakeStream, "close", lambda self: closed.append(True))
     FakeStream.fail_start = True
     d.toggle()
-    assert d.stream is None and d.mic is None and closed  # the device isn't kept open
+    assert d.take is None and d.mic is None and closed  # the device isn't kept open
 
 
 def test_idle_watcher_survives_a_failed_check(monkeypatch):
@@ -993,4 +994,87 @@ def test_letting_go_after_the_mic_failed_doesn_t_start_a_take(monkeypatch):
     monkeypatch.setattr(daemon.threading, "Thread", InlineThread)  # the release runs here
     d.last_press -= d.RELEASE_GAP + 1  # let go
     d.check_release()
-    assert d.stream is None and not d.held
+    assert d.take is None and not d.held
+
+
+def watched(monkeypatch, heard, silence_stop=60.0):
+    """A dictation whose take watcher looks every 10 ms, checking for speech each time;
+    heard(audio) stands in for the voice filter. Its checks are counted in d.checks."""
+    d = make_dictation(monkeypatch)
+    d.WATCH_TICK, d.VOICE_CHECK, d.SILENCE_STOP = 0.01, 0, silence_stop
+    d.checks = []
+    def check(audio, rate):
+        d.checks.append(len(audio))
+        return heard(audio)
+    monkeypatch.setattr(guards, "has_speech", check)
+    return d
+
+
+def checked(d, n):
+    """Feed d's take audio as the mic would until its watcher has checked it n times."""
+    def fed():
+        d._capture(np.zeros((160, 1), dtype=np.float32))
+        return len(d.checks) >= n
+    wait_until(fed)
+
+
+def test_recording_title_shows_how_long_the_take_has_run():
+    assert daemon.recording_title(False) == "Recording…"
+    assert daemon.recording_title(False, 90.4) == "Recording… 1:30"
+    assert daemon.recording_title(True, 5).endswith(")… 0:05")
+
+
+def test_long_take_updates_its_recording_notice_in_place(monkeypatch):
+    d = watched(monkeypatch, lambda a: True)
+    d.REMIND_EVERY = 0.03
+    shown = []
+    monkeypatch.setattr(desktop, "notify", lambda msg, **kw: shown.append((msg, kw.get("replace"))) or "5")
+    d.toggle()
+    wait_until(lambda: len(shown) >= 3)
+    d.toggle()
+    assert shown[0] == ("Recording…", None)
+    assert shown[1][0].startswith("Recording… 0:0") and shown[1][1] == "5"  # the same notice, updated
+
+
+def test_take_with_no_speech_stops_itself_and_types_nothing(monkeypatch):
+    d = watched(monkeypatch, lambda a: False, silence_stop=0.05)
+    d.toggle()
+    wait_until(lambda: "Stopped recording: no speech for a minute" in notified)
+    wait_until(lambda: not d.busy())
+    assert d.take is None and d.pasted == []  # the cursor may be anywhere by then
+
+
+def test_take_with_speech_keeps_recording(monkeypatch):
+    d = watched(monkeypatch, lambda a: True, silence_stop=1.0)
+    d.toggle()
+    checked(d, 20)  # well past checks that would have stopped a silent take
+    assert d.take is not None
+    d.toggle()
+    assert d.pasted == ["take1"]
+
+
+def test_held_take_is_never_stopped_for_silence(monkeypatch):
+    d = watched(monkeypatch, lambda a: False, silence_stop=0.0)
+    d.held = True  # someone's holding the key
+    d.toggle()
+    checked(d, 5)
+    assert d.take is not None
+
+
+def test_failed_speech_check_counts_as_speech(monkeypatch):
+    def broken(audio):
+        raise RuntimeError("no VAD model")
+    d = watched(monkeypatch, broken, silence_stop=0.05)
+    d.toggle()
+    checked(d, 10)
+    assert d.take is not None  # never stopped on a check that didn't run
+
+
+def test_unattended_stop_leaves_a_newer_take_alone(monkeypatch):
+    d = make_dictation(monkeypatch)
+    d.toggle()
+    old = d.take
+    d.toggle()
+    d.toggle()  # a new take
+    d.stop_unattended(old, cut_at=None)
+    assert d.take is not None and d.take is not old

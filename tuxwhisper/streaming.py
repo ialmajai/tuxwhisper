@@ -8,6 +8,7 @@ import threading
 import time
 
 from tuxwhisper import store
+from tuxwhisper.guards import MIN_AUDIO
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,25 @@ OVERLAP = 0.5
 SLACK = 0.2  # seconds past the cut a word heard again in the overlap may be said to start
 CONTEXT_CHARS = 200  # the end of the text so far, given as the prompt for the next pass
 TICK = 0.25        # seconds between checks for enough new audio
+# Whisper's own test for a decode stuck in a loop ("take a long time to run. take a long time
+# to run."), which whole takes retry on: text that compresses this well is repeating itself.
+# Passes don't retry, so such a pass is dropped instead. Lists compress as well ("item 1,
+# item 2, item 3"), so a pass also has to say a phrase of LOOP_PHRASE words or more twice in a row.
+LOOPING_RATIO = 2.4
+LOOP_PHRASE = 3
+
+
+def looping(text: str) -> bool:
+    import zlib
+    data = text.encode()
+    if len(data) <= 20 or len(data) / len(zlib.compress(data)) <= LOOPING_RATIO:
+        return False
+    units = [normal(w) for w in text.split()]
+    if len(units) < 2 * LOOP_PHRASE:  # Chinese or Japanese: no spaces between words
+        units = list(re.sub(r"\W", "", text))
+    n = len(units)
+    return any(units[i:i + k] == units[i + k:i + 2 * k]
+               for k in range(LOOP_PHRASE, n // 2 + 1) for i in range(n - 2 * k + 1))
 
 
 def normal(word: str) -> str:
@@ -68,6 +88,8 @@ class LongTake:
     """One take's passes while it's recorded: the agreed words, where in the audio they end,
     the take's language, and whether streaming failed (the take is then transcribed whole,
     as a short one is). Words are (text, start, end), in samples from the take's start."""
+    stream_after: float = STREAM_AFTER  # seconds recorded before the first pass
+    pass_every: float = PASS_EVERY      # seconds of new audio between passes
 
     def __init__(self, models, chunks: list, settings):
         """models: the engine.ModelManager; chunks: the take's list of mic blocks, which the
@@ -78,6 +100,10 @@ class LongTake:
         self.hypothesis: list[tuple[str, int, int]] = []  # the last pass's words after the agreed ones, still provisional
         self.lang = settings.language or None  # else the first pass that hears words decides it
         self.failed = False
+        self.looped = False  # the last pass was dropped as looping
+        # The agreed words don't end at `committed` (a live take skipped a silence): a pass's
+        # first words are then new speech, not the overlap heard again.
+        self.fresh = False
         self.passes = 0
         self.passed_at = 0  # samples recorded at the last pass
         self.tail = 0.0  # seconds of audio in the last pass, after the key's release
@@ -100,7 +126,7 @@ class LongTake:
         """Run a pass if there's enough new audio; False once streaming has failed."""
         chunks = list(self.chunks)  # the mic's callback adds to it meanwhile
         recorded = sum(len(c) for c in chunks)
-        if recorded < STREAM_AFTER * store.RATE or recorded - self.passed_at < PASS_EVERY * store.RATE:
+        if recorded < self.stream_after * store.RATE or recorded - self.passed_at < self.pass_every * store.RATE:
             return True
         import numpy as np
         self.passed_at = recorded
@@ -152,7 +178,16 @@ class LongTake:
             self.lang = lang  # every later pass keeps it: a part may be too short to tell
         rate = store.RATE
         words = [(w, base + int(start * rate), base + int(end * rate)) for w, start, end in words]
-        return words[repeated(self.words, words, self.committed):]
+        # A word ending before the agreed ones do was heard already, or not at all: on a short
+        # pass Whisper can say its prompt (the text so far) back, squeezed into the overlap.
+        # Not one ending a little before: timestamps can be late (see OVERLAP), so the agreed
+        # words' end may fall inside the next word.
+        words = [w for w in words if w[2] > self.committed - SLACK * rate]
+        self.looped = looping(joined(words))
+        if self.looped:
+            log.info("  a pass repeated itself; dropped")
+            return []
+        return words[0 if self.fresh else repeated(self.words, words, self.committed):]
 
     def context(self) -> str:
         """The end of the agreed text, from a word's start: Whisper continues its style."""
@@ -185,9 +220,16 @@ class LongTake:
         the pause after them if there is one, else at the last one's end."""
         if k:
             self.words += words[:k]
+            self.fresh = False
             last = words[k - 1][2]
-            self.committed = (last + words[k][1]) // 2 if pause_after(words, k - 1) else last
+            cut = (last + words[k][1]) // 2 if pause_after(words, k - 1) else last
+            self.committed = max(self.committed, cut)  # never back over audio already agreed
         self.hypothesis = words[k:]
+
+    def typed_so_far(self) -> str:
+        """What the take has typed at the cursor while it recorded: nothing, as its text is
+        pasted whole at the stop (a take typed while spoken says otherwise)."""
+        return ""
 
     def finish(self, audio) -> str | None:
         """The take's text once it stopped: the agreed words, then a last pass over the rest
@@ -201,9 +243,9 @@ class LongTake:
             return None
         self.tail = (len(audio) - self.committed) / store.RATE
         rest = ""
-        if self.tail >= 0.3:  # shorter is no speech, and Whisper invents some
+        if self.tail >= MIN_AUDIO:
             words = self.transcribe(audio)
-            if words is None:
+            if words is None or self.looped:  # the rest would be lost: transcribe the take whole
                 return None
             rest = joined(words)
         return f"{joined(self.words)} {rest}".strip()

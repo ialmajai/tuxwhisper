@@ -17,10 +17,10 @@ login, starts it again.
 - Recent transcripts: the last 20 this session; pick one to copy it again. For a take the LLM
   cleanup changed, the list also shows what you said, in case the model got it wrong. TuxWhisper keeps
   them in `$XDG_RUNTIME_DIR`, which only you can read and which empties when you log out.
-- Language. The distil model understands English only, so setting another language with it,
-  or picking it with another language set, asks first.
+- Language. The distil model understands English only and Parakeet 25 European languages, so
+  setting another language with one of them, or picking it with another language set, asks first.
 - Speech model: Whisper models from tiny (fastest) to large-v3 (most accurate), with their
-  download sizes. TuxWhisper switches to a downloaded model at once. A new one downloads in the background
+  download sizes, and [Parakeet](#parakeet), a fast one for the CPU. TuxWhisper switches to a downloaded model at once. A new one downloads in the background
   while you keep dictating with the current model, then TuxWhisper switches to it. If a model
   won't load, TuxWhisper goes back to the default.
 - Vocabulary and replacements
@@ -39,6 +39,16 @@ login, starts it again.
     mic takes to open, so a word said straight away isn't clipped. TuxWhisper records nothing between
     takes (it drops the audio as it arrives), but your desktop's microphone indicator stays on
     until TuxWhisper releases the mic.
+  - Type as you speak: off by default. The dictation key's words are typed while you talk,
+    a second or two behind you, and each sentence is corrected in place when it ends (at a
+    full stop, a pause of a second, or after 20 s): TuxWhisper transcribes it again as a
+    whole take and erases with BackSpace back to the first changed word. Keep the cursor where
+    it is until you stop, and don't open a dialog (the text would go there); a correction
+    never reaches back past the sentence it fixes, and one that would erase more than 200
+    characters isn't made (the take's text is then under Recent transcripts). Holding the key
+    types nothing until you let go, as the typing would end the key's repeats. Each piece is
+    pasted, so a clipboard manager sees every one. Needs faster-whisper on an NVIDIA GPU; the
+    cleanup key, the CPU and whisper.cpp paste whole takes as usual.
   - Cleanup model, and a model per cleanup style
   - Custom cleanup styles
   - Ollama address: the Ollama server for LLM cleanup (default `http://localhost:11434`). Another
@@ -63,7 +73,7 @@ server, the menu's values take priority. Add variables to the `[Service]` sectio
 |----------|---------|---------|
 | `ASR_LANGUAGE` | auto-detect | Language code, e.g. `en`. Setting it avoids misdetection on short clips. |
 | `ASR_DEVICE` | `cuda` | `cuda` (NVIDIA), `vulkan` (AMD/Intel GPUs) or `cpu` |
-| `ASR_MODEL` | `large-v3-turbo` (GPU), `small` (CPU) | Any faster-whisper model name or path; the settings menu's **Speech model** overrides it |
+| `ASR_MODEL` | `large-v3-turbo` (GPU), `small` (CPU) | Any faster-whisper model name or path, or `parakeet-v3`; the settings menu's **Speech model** overrides it |
 | `ASR_PROMPT` | a short punctuated sentence | Style example for Whisper; keeps capitals and punctuation. Used for English only. Set to empty to disable. |
 | `ASR_SOUNDS` | `1` | `0` turns off the start and stop sounds |
 | `ASR_STREAM` | `1` | `0` transcribes long takes only after the key's release, rather than in parts while you speak |
@@ -139,6 +149,26 @@ which installs the CPU build and sets `ASR_DEVICE=cpu` in a drop-in file, then
 `systemctl --user daemon-reload && systemctl --user restart tuxwhisper`.
 TuxWhisper then uses the smaller `small` model: a 3–4 s clip takes about 1.4 s on a recent
 desktop CPU.
+
+## Parakeet
+
+NVIDIA's [Parakeet v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is an alternative to
+Whisper for computers without a supported GPU. Pick `parakeet-v3` under **Speech model**: it
+downloads about 0.7 GB, and runs on the CPU even if you have a GPU. In our small test it took
+about 0.2 s a take, where `small` took 1.2 s, with similar accuracy on everyday English.
+
+- **It ignores `vocab.txt`,** so it misspells more names. [Replacements](#replacements) work: add
+  a rule for each spelling it gets wrong.
+- **25 European languages:** Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish,
+  French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese,
+  Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian. It finds the language by
+  itself; the **Language** setting doesn't change what it hears.
+- **Text comes after the key's release:** **Type as you speak** has no effect, and long takes aren't
+  transcribed while you speak. A minute of speech takes about 2 s.
+- **It writes what you say:** "um"s stay in, and numbers may come out as words. LLM cleanup removes "um"s.
+
+The model is by NVIDIA, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), in the
+[ONNX version](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) by istupakov.
 
 ## Paste key
 

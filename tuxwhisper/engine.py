@@ -1,7 +1,7 @@
-"""Speech models: faster-whisper or whisper.cpp, loading them and fitting them in GPU memory."""
+"""Speech models: faster-whisper, whisper.cpp or Parakeet, loading them and fitting them in GPU memory."""
 import contextlib
 import hashlib
-import importlib
+import importlib.util
 import logging
 import os
 import shutil
@@ -30,8 +30,9 @@ DEVICE = os.environ.get("ASR_DEVICE", "cuda")  # "cuda", "vulkan" (AMD/Intel GPU
 GPU_MODEL = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 CPU_MODEL = "small"  # large models are too slow for live dictation on most CPUs
 VULKAN_MODEL = "large-v3-turbo"  # whisper.cpp's name for the same model
+PARAKEET = "parakeet-v3"  # NVIDIA's Parakeet TDT 0.6b v3, not a Whisper model: see the Parakeet class
 # Speech models offered in the settings menu: name, what it's good for, download size. Both
-# engines download them by these names; the distil model exists only for faster-whisper.
+# Whisper engines download them by these names; the distil model exists only for faster-whisper.
 ASR_MODELS = [
     ("large-v3-turbo", "Best balance of speed and accuracy (GPU default)", "1.6 GB"),
     ("large-v3", "Most accurate, about twice as slow; needs about 4 GB of GPU memory", "3.1 GB"),
@@ -40,6 +41,7 @@ ASR_MODELS = [
     ("small", "Fast; the CPU default", "0.5 GB"),
     ("base", "Very fast, less accurate", "0.15 GB"),
     ("tiny", "Fastest, least accurate", "0.08 GB"),
+    (PARAKEET, "Runs on the CPU, faster than Whisper there; 25 European languages, ignores your vocabulary", "0.7 GB"),
 ]
 # Where faster-whisper downloads each menu model from, to check the cache without importing it.
 ASR_REPOS = {
@@ -47,6 +49,10 @@ ASR_REPOS = {
     "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
     **{n: f"Systran/faster-whisper-{n}" for n in ("large-v3", "medium", "small", "base", "tiny")},
 }
+PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+PARAKEET_FILES = ["config.json", "vocab.txt", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx"]
+PARAKEET_LANGUAGES = frozenset({"bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv",
+                                "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"})
 # Silero voice activity detection for whisper.cpp; faster-whisper ships its own copy.
 VAD_MODEL_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
 VAD_MODEL_SHA256 = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
@@ -56,7 +62,8 @@ PROMPT = os.environ.get("ASR_PROMPT", "Hello. This is a sentence, with punctuati
 
 
 class SpeechModel(Protocol):
-    """What dictation needs from a speech engine. Segments have .text; info has .language."""
+    """What dictation needs from a speech engine. Segments have .text; info has .language,
+    which is "" when the engine can't tell."""
 
     # Whether segments carry .words with .word, .start and .end (seconds) when asked for them,
     # which transcribing long takes in parts while they're recorded needs.
@@ -64,6 +71,12 @@ class SpeechModel(Protocol):
     # Whether vad_filter=False really turns the voice filter off, which retrying a whispered
     # take needs; otherwise the retry would only run the same transcription again.
     vad_optional: bool
+    # Whether it reads prompt and hotwords. If so, it may say the style prompt back, and a wrong
+    # guess of the language (the prompt is English) needs another run; otherwise neither can happen.
+    takes_prompt: bool
+    # Whether it runs on the CPU: it then holds no GPU memory to free, and is too slow for
+    # typing a take while it's spoken.
+    on_cpu: bool
 
     def transcribe(self, audio: Any, *, language: str | None = None, prompt: str | None = None,
                    hotwords: str | None = None, vad_filter: bool = True,
@@ -86,6 +99,7 @@ class FasterWhisperModel:
     """faster-whisper (CTranslate2) on an NVIDIA GPU or the CPU."""
     word_timestamps = True
     vad_optional = True
+    takes_prompt = True
 
     def __init__(self, name: str, device: str | None = None):
         from faster_whisper import WhisperModel
@@ -120,6 +134,9 @@ class WhisperCpp:
     """whisper.cpp on a Vulkan GPU (AMD, Intel or NVIDIA)."""
     word_timestamps = False  # pywhispercpp's segments have none: long takes are transcribed whole
     vad_optional = False  # it always runs its voice filter (see transcribe)
+    takes_prompt = True
+    on_cpu = False
+    model: Any  # pywhispercpp's Model; None while unloaded
 
     def __init__(self, name: str):
         from pywhispercpp.constants import MODELS_DIR
@@ -154,7 +171,7 @@ class WhisperCpp:
         # without it, silence comes out as "." or invented phrases.
         # whisper.cpp has no hotwords; the vocabulary joins the prompt instead.
         prompt = " ".join(p for p in (prompt, hotwords) if p)
-        params = {"vad": True, "vad_model_path": self.vad_model}
+        params: dict[str, Any] = {"vad": True, "vad_model_path": self.vad_model}
         if prompt:
             params["initial_prompt"] = prompt
         with self.quiet():
@@ -162,6 +179,66 @@ class WhisperCpp:
             language = language or self.model.auto_detect_language(audio)[0][0]
             params["language"] = language
             return self.model.transcribe(audio, **params), types.SimpleNamespace(language=language)
+
+
+class Parakeet:
+    """NVIDIA's Parakeet (ONNX Runtime, 8-bit) on the CPU, whatever DEVICE says: about six times
+    as fast as Whisper small there. It takes no prompt, so the vocabulary has no effect, and it
+    finds the language by itself without saying which."""
+    # It could give them, but long takes come out better whole: hearing the overlap between two
+    # passes again, it spells names differently and they'd be typed twice ("Al Magi AlMaji").
+    # Whole costs about 2 s a minute of speech.
+    word_timestamps = False
+    vad_optional = False  # it has no voice filter: silence and noise come out as no text
+    takes_prompt = False
+    on_cpu = True
+    # Longest part transcribed at once, in seconds. Its memory grows with the square of the
+    # length: 1.7 GB for 1 minute, 10 GB for 6, and 10 minutes fail.
+    PART = 30
+
+    def __init__(self):
+        import onnx_asr
+        # From the folder on disk: given only a name, it asks huggingface.co at every load.
+        self.model: Any = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", fetch_parakeet(), quantization="int8",
+                                              providers=["CPUExecutionProvider"])
+
+    def transcribe(self, audio, *, language=None, prompt=None, hotwords=None, vad_filter=True,
+                   word_timestamps=False, fallback=True):
+        segments, start = [], 0
+        for end in [*self.cuts(audio), len(audio)]:
+            segments.append(types.SimpleNamespace(text=self.model.recognize(audio[start:end], sample_rate=store.RATE)))
+            start = end
+        return segments, types.SimpleNamespace(language=language or "")
+
+    def cuts(self, audio) -> list[int]:
+        """Where to split audio into parts of at most PART seconds: at the quietest 0.1 s in the
+        second half of each, so as not to cut a word."""
+        import numpy as np
+        part, frame, cuts, start = self.PART * store.RATE, store.RATE // 10, [], 0
+        while len(audio) - start > part:
+            half = start + part // 2
+            level = (audio[half:start + part].reshape(-1, frame) ** 2).mean(axis=1)
+            start = half + int(np.argmin(level)) * frame + frame // 2
+            cuts.append(start)
+        return cuts
+
+    def detect_language(self, audio):
+        return "", 0.0
+
+    def loaded(self):
+        return True
+
+    def load(self):
+        pass
+
+    def unload(self, to_cpu=True):
+        pass  # no GPU memory to free
+
+
+def fetch_parakeet() -> str:
+    """Parakeet's folder on disk, downloaded unless it's there."""
+    from huggingface_hub import snapshot_download
+    return snapshot_download(PARAKEET_REPO, allow_patterns=PARAKEET_FILES, local_files_only=model_downloaded(PARAKEET))
 
 
 class DownloadError(OSError):
@@ -213,6 +290,17 @@ def download_ggml(name: str) -> None:
     os.replace(path + ".part", path)
 
 
+def download(name: str) -> None:
+    """Fetch speech model name for the engine in use, without loading it."""
+    if name == PARAKEET:
+        fetch_parakeet()
+    elif DEVICE == "vulkan":
+        download_ggml(name)
+    else:
+        from faster_whisper.utils import download_model
+        download_model(name)
+
+
 def download_verified(url: str, path: str, sha256: str, timeout: float = 60) -> None:
     """Download url to path, refusing a file whose SHA-256 doesn't match: it's loaded as native
     code's input, so a corrupted or swapped file must not be used."""
@@ -235,13 +323,25 @@ def asr_model() -> str:
 
 
 def asr_models() -> list[tuple[str, str, str]]:
-    """The menu's models this engine can run."""
-    return [m for m in ASR_MODELS if DEVICE != "vulkan" or not m[0].startswith("distil")]
+    """The menu's models this engine can run. Parakeet's library is missing from a git clone
+    updated without running ./install.sh again."""
+    return [m for m in ASR_MODELS if (DEVICE != "vulkan" or not m[0].startswith("distil"))
+            and (m[0] != PARAKEET or importlib.util.find_spec("onnx_asr"))]
+
+
+def model_languages(name: str) -> frozenset[str] | None:
+    """The only languages a speech model understands, or None for all of Whisper's."""
+    if name == PARAKEET:
+        return PARAKEET_LANGUAGES
+    return frozenset({"en"}) if short_name(name).startswith("distil") else None
 
 
 def model_downloaded(name: str) -> bool:
     if os.path.isdir(name):  # ASR_MODEL can be a model's folder; not a repo name to look up
         return True
+    if name == PARAKEET:
+        from huggingface_hub import try_to_load_from_cache
+        return all(isinstance(try_to_load_from_cache(PARAKEET_REPO, f), str) for f in PARAKEET_FILES)
     if DEVICE == "vulkan":
         from pywhispercpp.constants import MODELS_DIR
         return os.path.exists(os.path.join(MODELS_DIR, f"ggml-{name}.bin"))
@@ -296,10 +396,11 @@ def room_short(name: str) -> float:
 def load_smaller(name: str, tried: list[str] | None = None) -> tuple[SpeechModel, str] | None:
     """Try each downloaded model smaller than name, largest first, and return the first that
     loads on the GPU as (model, its name); if none fits, the CPU model, or None. Names tried
-    are added to tried. English-only models are tried only when English is set."""
+    are added to tried. English-only models are tried only when English is set, and Parakeet
+    never: it's no Whisper model, and doesn't use the GPU."""
     english = store.settings().language == "en"
     for cand, _, _ in sorted(asr_models(), key=lambda m: -model_size(m[0])):
-        if (model_size(cand) >= model_size(name) or not model_downloaded(cand)
+        if (cand == PARAKEET or model_size(cand) >= model_size(name) or not model_downloaded(cand)
                 or (cand.startswith("distil") and not english)):
             continue
         if tried is not None:
@@ -322,17 +423,11 @@ def load_on_cpu(tried: list[str] | None = None) -> tuple[SpeechModel, str] | Non
     name = f"{CPU_MODEL} (CPU)"
     if tried is not None:
         tried.append(name)
-    downloading = None
-    if not model_downloaded(CPU_MODEL):
-        downloading = desktop.notify(f"Downloading the speech model {CPU_MODEL} for the CPU…", persistent=True,
-                                     body="<i>About 0.5 GB. Dictation starts when it's ready.</i>")
     try:
-        return load_whisper(CPU_MODEL, "cpu"), name
+        return load_whisper(CPU_MODEL, "cpu"), name  # it says so if it has to download the model
     except Exception as e:  # noqa: BLE001 - the last resort failing is reported, not raised into a take
         log.info(f"couldn't load {CPU_MODEL} on the CPU ({e})")
         return None
-    finally:
-        desktop.close_notification(downloading)
 
 
 def no_memory_notice(tried: list[str] | None = None) -> Notice:
@@ -360,7 +455,7 @@ def load_whisper(name: str, device: str | None = None) -> SpeechModel:
     beyond the weights, and on a nearly full GPU that's where it runs out, so the out-of-memory
     fallbacks must see it here, at load time, rather than crash the daemon's start or a take."""
     import numpy as np
-    device = device or DEVICE
+    device = "cpu" if name == PARAKEET else device or DEVICE
     if device == "cuda" and (short := room_short(name)):
         # Known not to fit: don't read the whole model from disk (3-17 s) to be told so.
         raise RuntimeError(f"CUDA out of memory: {name} needs about {short} GB more than is free")
@@ -368,7 +463,8 @@ def load_whisper(name: str, device: str | None = None) -> SpeechModel:
     fetching = not model_downloaded(name)
     downloading = download_notice(name) if fetching else None
     try:
-        model = WhisperCpp(name) if device == "vulkan" else FasterWhisperModel(name, device)
+        model: SpeechModel = (Parakeet() if name == PARAKEET else WhisperCpp(name) if device == "vulkan"
+                              else FasterWhisperModel(name, device))
     except Exception:
         desktop.close_notification(downloading)
         raise
@@ -376,7 +472,7 @@ def load_whisper(name: str, device: str | None = None) -> SpeechModel:
         desktop.close_notification(downloading)
         desktop.notify(f"Speech model {name} is ready")
     try:
-        segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32), vad_filter=False)  # warm-up
+        segments, _ = model.transcribe(np.zeros(store.RATE, dtype=np.float32), vad_filter=False)  # warm-up
         list(segments)  # faster-whisper decodes lazily: the decoder's memory is only taken here
     except Exception:
         # Free its GPU memory before a caller tries a smaller one. `del` isn't enough: the
@@ -387,13 +483,14 @@ def load_whisper(name: str, device: str | None = None) -> SpeechModel:
     return model
 
 
-def download_notice(name: str) -> str | None:
-    """The persistent "Downloading…" notification for a model not on disk yet: the download
-    runs inside the load, which can be a take's."""
+def download_notice(name: str, then: str = "Dictation starts when it's ready.") -> str | None:
+    """The persistent "Downloading…" notification for a model not on disk yet, with its size
+    and what happens then; its ID. By default the download runs inside a load, which can be
+    a take's."""
     size = download_size(name)
     about = f"About {size}. " if size else ""
     return desktop.notify(f"Downloading the speech model {name}…", persistent=True,
-                          body=f"<i>{about}Dictation starts when it's ready.</i>")
+                          body=f"<i>{about}{then}</i>")
 
 
 class ModelUnavailable(Exception):
@@ -453,13 +550,18 @@ def load_model() -> tuple[SpeechModel | None, str | None, str | None]:
     raise AssertionError("the last attempt returns or raises")  # for type checkers
 
 
-RETRY_MAX_SECONDS = 30  # whispered takes longer than this aren't retried without the voice filter
+RETRY_MAX_SECONDS = 30  # takes longer than this aren't transcribed again when their text is in doubt
 # Seconds after no model fitted in GPU memory before a take tries loading one again: each try
 # of the ladder costs seconds of failing CUDA allocations, and the user has been told.
 NO_ROOM_BACKOFF = 30
 # Seconds before trying the chosen model again after it failed to load other than for memory
 # (a broken download, say): the idle watcher would otherwise retry it every tick.
 RESTORE_BACKOFF = 600
+
+
+def text_of(segments: Iterable[Any]) -> str:
+    """A transcription's text: its segments' on one line."""
+    return " ".join(s.text.strip() for s in segments).strip()
 
 
 class ModelManager:
@@ -577,7 +679,7 @@ class ModelManager:
                 and time.monotonic() - self.last_used > minutes * 60
                 and self.lock.acquire(blocking=False)):  # not while one is transcribing
             try:
-                if self.model is not None and self.model.loaded() and not getattr(self.model, "on_cpu", False):
+                if self.model is not None and self.model.loaded() and not self.model.on_cpu:
                     self.model.unload()  # not a CPU fallback: it holds no GPU memory
                     log.info(f"speech model unloaded after {minutes} min idle")
             finally:
@@ -586,7 +688,12 @@ class ModelManager:
     def can_stream(self) -> bool:
         """Whether long takes can be transcribed in parts while they're recorded: the model in use
         gives word timestamps, which say where agreed words end."""
-        return bool(getattr(self.model, "word_timestamps", False))
+        return self.model is not None and self.model.word_timestamps
+
+    def can_type_live(self) -> bool:
+        """Whether takes can be typed while they're spoken: passes every second need a GPU (a
+        CPU pass over a few seconds of audio can take longer than saying them)."""
+        return self.model is not None and self.model.word_timestamps and not self.model.on_cpu
 
     def transcribe_part(self, audio: Any, settings: "store.Settings", lang: str | None,
                         context: str = "", fallback: bool = True) -> tuple[list[tuple[str, float, float]], str] | None:
@@ -648,35 +755,41 @@ class ModelManager:
                 desktop.show(no_memory_notice())
                 return None
 
+    def _in_use(self) -> SpeechModel:
+        """The model, for code that runs once there is one (under self.lock, after
+        _ensure_loaded())."""
+        assert self.model is not None
+        return self.model
+
     def _transcribe(self, audio, settings):
         """(text, language) (under self.lock), with whispered takes retried without the voice
         filter."""
+        model = self._in_use()
         segments, lang, english = self._first_pass(audio, settings)
-        text = " ".join(s.text.strip() for s in segments).strip()
+        text = text_of(segments)
         vad = True
-        if (not text and getattr(self.model, "vad_optional", True) and sound_seconds(audio, store.RATE) >= MIN_SOUND
-                and len(audio) <= RETRY_MAX_SECONDS * store.RATE):
+        # Not for long takes: the ones in doubt are short, and a long retry would cost seconds.
+        retryable = len(audio) <= RETRY_MAX_SECONDS * store.RATE
+        if not text and retryable and model.vad_optional and sound_seconds(audio, store.RATE) >= MIN_SOUND:
             # The filter heard no voice in a take with sound: likely whispered. Try without
             # it, keeping the result only if it fits the sound (Whisper may invent a phrase).
-            # Not for long takes: a whispered one is short, and a long retry would cost seconds.
             segments, _ = self._run(audio, lang, english, vad_filter=False)
-            retry = " ".join(s.text.strip() for s in segments).strip()
+            retry = text_of(segments)
             ok = plausible(retry, audio, store.RATE, prompt=PROMPT)
             log.info(f"  no voice found; without the filter: {store.logged(retry)} ({'kept' if ok else 'dropped'})")
             text, vad = (retry if ok else ""), False
-        elif (text and english and PROMPT and len(audio) <= RETRY_MAX_SECONDS * store.RATE
+        elif (text and english and PROMPT and model.takes_prompt and retryable
                 and not plausible(text, audio, store.RATE, MADE_UP_RATE, PROMPT)):
             # More words than the sound could hold: Whisper made up a sentence, typically a
             # rewording of its style prompt on a short or unclear take. Retry without the prompt.
             segments, _ = self._run(audio, lang, False, vad_filter=True)
-            retry = " ".join(s.text.strip() for s in segments).strip()
+            retry = text_of(segments)
             ok = plausible(retry, audio, store.RATE, MADE_UP_RATE, PROMPT)  # as doubting it: fast speech is real
             log.info(f"  {store.logged(text)} doesn't fit the sound; without the prompt: {store.logged(retry)} "
                      f"({'kept' if ok else 'dropped'})")
             text = retry if ok else ""
             english = False
-        if (stock_phrase(text) and getattr(self.model, "word_timestamps", False)
-                and len(audio) <= RETRY_MAX_SECONDS * store.RATE):
+        if stock_phrase(text) and retryable and model.word_timestamps:
             # Whisper finishes a cut-off "than" into "Thank you.", prompt or not; only its doubt
             # about the first word gives it away. Word confidence needs word timings: a second
             # pass, but only for these phrases.
@@ -698,8 +811,8 @@ class ModelManager:
         if not lang:
             lang = getattr(info, "language", None)
             if lang is None:  # a model that doesn't report it: detect, as a separate pass
-                lang = self.model.detect_language(audio)[0]
-            if (lang == "en") != english:  # guessed the wrong prompt: redo with the right one
+                lang = self._in_use().detect_language(audio)[0]
+            if (lang == "en") != english and self._in_use().takes_prompt:  # guessed the wrong prompt: redo with the right one
                 english = lang == "en"
                 segments, _ = self._run(audio, lang, english, vad_filter=True, **kw)
             self.last_lang = lang
@@ -707,6 +820,6 @@ class ModelManager:
 
     def _run(self, audio, lang, english, vad_filter, **kw):
         """(segments, info) from the model; lang None detects the language."""
-        return self.model.transcribe(audio, language=lang, vad_filter=vad_filter,
-                                     prompt=PROMPT if english else None,
-                                     hotwords=store.vocab() if english else None, **kw)
+        return self._in_use().transcribe(audio, language=lang, vad_filter=vad_filter,
+                                         prompt=PROMPT if english else None,
+                                         hotwords=store.vocab() if english else None, **kw)

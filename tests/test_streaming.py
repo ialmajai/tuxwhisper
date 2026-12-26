@@ -26,6 +26,14 @@ def speech(seconds, pause_every=None):
     return words
 
 
+def varied(script):
+    """The script with each word a made-up one ("qzkfe"): "w0 w1 w2…" repeats itself so much
+    that it reads as Whisper stuck in a loop (streaming.looping), which real speech doesn't."""
+    rng = np.random.default_rng(1)
+    return [("".join(rng.choice(list("abcdefghijklmnopqrstuvwxyz"), int(rng.integers(3, 8)))), s, e)
+            for _, s, e in script]
+
+
 class ScriptModel(FakeModel):
     """Hears the script's words that lie wholly within the audio it's given. A word in `early`
     is misheard while it ends within a second of the audio's end, as Whisper does a word cut off
@@ -80,11 +88,11 @@ def test_short_take_is_transcribed_whole_as_before(monkeypatch):
     d = make_dictation(monkeypatch)
     model = d.models.model = ScriptModel(speech(10))
     d.toggle()
-    assert d.long is not None
-    d.chunks.clear()  # just the ramp below, not the fake mic's first second
+    assert d.take.long is not None
+    d.take.chunks.clear()  # just the ramp below, not the fake mic's first second
     for i in range(0, 10 * RATE, RATE):
         d._capture(ramp(10)[i:i + RATE, None])
-        d.long.tick()
+        d.take.long.tick()
     d.toggle()
     assert [(c.start, c.end, c.words) for c in model.calls] == [(0, 10 * RATE, False)]
     assert d.pasted == [text_of(speech(10))]
@@ -178,10 +186,40 @@ class FickleModel(ScriptModel):
 
 
 def test_window_stays_within_whisper_s_30_seconds_without_agreement(monkeypatch):
-    model = FickleModel(speech(70))
+    model = FickleModel(varied(speech(70)))
     _, take = long_take(monkeypatch, model, 70)
     assert not take.long.failed and take.long.words
     assert max(c.end - c.start for c in model.calls) <= streaming.MAX_WINDOW * RATE
+
+
+def test_pass_stuck_in_a_loop_is_dropped():
+    assert streaming.looping("take a long time to run. " * 6)
+    assert streaming.looping("戴" * 40)
+    assert not streaming.looping("The old system used Kaldi for decoding. The WER dropped to 5%.")
+    assert not streaming.looping("Yes. Yes.")  # too short to tell
+    assert streaming.looping("Why is it not coming like this? I'm testing you. " * 3)
+    assert not streaming.looping(", ".join(f"item {i}" for i in range(1, 30)))  # a list, not a loop
+    assert not streaming.looping(" ".join(f"w{i}" for i in range(40)))
+
+
+def early_take(monkeypatch, script, committed):
+    """A take whose agreed word ends at committed seconds, with the script's words still to come."""
+    d = make_dictation(monkeypatch)
+    d.models.model = ScriptModel(script)
+    long = LongTake(d.models, [], store.settings())
+    long.words, long.committed, long.lang = [(" to", int(0.2 * RATE), int(committed * RATE))], int(committed * RATE), "en"
+    return long
+
+
+def test_word_ending_just_before_a_late_cut_is_kept(monkeypatch):
+    long = early_take(monkeypatch, [("to", 0.2, 0.5), ("a", 0.52, 0.6), ("shop", 0.7, 1.1)], 0.65)
+    assert streaming.joined(long.transcribe(ramp(3.0))) == "a shop"
+
+
+def test_last_pass_stuck_in_a_loop_transcribes_the_take_whole(monkeypatch):
+    loop = [(w, 1.0 + 0.3 * i, 1.2 + 0.3 * i) for i, w in enumerate(["no", "not", "that", "one."] * 5)]
+    long = early_take(monkeypatch, loop, 0.6)
+    assert long.finish(ramp(8.0)) is None and long.looped
 
 
 def test_long_silence_gives_up_and_transcribes_the_take_whole(monkeypatch):
@@ -237,13 +275,15 @@ def test_set_language_is_used_from_the_first_pass(monkeypatch):
 
 
 def test_later_passes_are_prompted_with_the_end_of_the_text_so_far(monkeypatch):
-    model = ScriptModel([(f"word{i}", s, e) for i, (_, s, e) in enumerate(speech(70))])
+    script = varied(speech(70))
+    model = ScriptModel(script)
     d, take = long_take(monkeypatch, model, 70)
     d.pipeline.run(take)
     assert model.calls[0].prompt == engine.PROMPT  # the first, as for a whole take
     later = [c.prompt for c in model.calls[1:]]
     assert any(len(p) > 150 for p in later)
-    assert all(len(p) <= streaming.CONTEXT_CHARS and p.startswith("word") for p in later if p != engine.PROMPT)
+    words = {w for w, _, _ in script}
+    assert all(len(p) <= streaming.CONTEXT_CHARS and p.split()[0] in words for p in later if p != engine.PROMPT)
     assert later[-1].endswith(streaming.joined(take.long.words)[-20:])
 
 
@@ -261,14 +301,14 @@ def test_off_switch_transcribes_long_takes_whole(monkeypatch):
     d = make_dictation(monkeypatch)
     d.models.model = ScriptModel(speech(30))
     d.toggle()
-    assert d.long is None
+    assert d.take.long is None
     d.toggle()
 
 
 def test_engine_without_word_timestamps_does_not_stream(monkeypatch):
     d = make_dictation(monkeypatch)  # FakeModel, like whisper.cpp, has no word timestamps
     d.toggle()
-    assert d.long is None
+    assert d.take.long is None
     d.toggle()
     assert d.pasted == ["take1"]
 
@@ -287,10 +327,10 @@ def test_take_stopped_mid_recording_stops_its_passes(monkeypatch):
     d.models.model = ScriptModel(speech(30))
     monkeypatch.setattr(streaming, "TICK", 0.01)
     d.toggle()
-    long = d.long
+    long = d.take.long
     d.toggle()
     long.thread.join(2)
-    assert not long.thread.is_alive() and d.long is None
+    assert not long.thread.is_alive() and d.take is None
 
 
 def test_timing_line_counts_the_passes(monkeypatch, caplog):

@@ -33,6 +33,8 @@ def setup_logging() -> None:
     log.setLevel(logging.INFO)
 
 
+COMMAND_TIMEOUT = 2  # seconds for a client to send its word
+ACCEPT_PAUSE = 0.1  # after a failed accept: a lasting failure must not spin the loop
 # A press or model switch this recent is still waiting for the daemon; an older one gave up.
 # Generous: a first start downloads the model (minutes on a slow line).
 READY_WAIT = 600
@@ -95,9 +97,6 @@ def serve() -> None:
                     log.warning(f"couldn't handle a key press: {e}")
                     conn.close()
                     time.sleep(ACCEPT_PAUSE)
-
-COMMAND_TIMEOUT = 2  # seconds for a client to send its word
-ACCEPT_PAUSE = 0.1  # after a failed accept: a lasting failure must not spin the loop
 
 
 def handle(d: Dictation, conn: socket.socket) -> None:

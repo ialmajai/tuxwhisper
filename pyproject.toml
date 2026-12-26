@@ -21,6 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "faster-whisper>=1.2,<2",
+    "onnx-asr>=0.13,<1",  # Parakeet, on the ONNX Runtime faster-whisper already brings
     "numpy>=1.24",
     "sounddevice>=0.5",
     "evdev-binary>=1.6",  # prebuilt evdev: no compiler or kernel headers needed
@@ -70,6 +71,7 @@ faulthandler_timeout = 60
 [tool.mypy]
 files = ["tuxwhisper"]
 ignore_missing_imports = true  # the speech, audio and keyboard libraries ship no type hints
+check_untyped_defs = true  # most functions here have no hints; their bodies are checked all the same
 
 [tool.ruff]
 target-version = "py311"  # the oldest Python this package allows

@@ -1,4 +1,5 @@
 """Tests for pasting: the clipboard kept and put back, and the cleanup's deadline."""
+import threading
 import types
 
 import pytest
@@ -85,6 +86,20 @@ def test_paste_key_that_can_t_be_pressed_leaves_the_text_copied(monkeypatch):
     assert d.paster.paste("hi ") is False
     assert notified[-1] == "Copied" and ("clipboard", "hi ") in writes and restores == []
     assert d.paster.clipboard.acquire(blocking=False)  # released for the next paste
+
+
+def test_paste_whose_clipboard_restore_can_t_start_doesn_t_block_the_next_paste(monkeypatch):
+    """Out of threads (or memory for one): that take fails, but the clipboard is let go."""
+    d, _, _ = real_paster(monkeypatch, {"clipboard": ("text", b"old"), "primary": None})
+    start = threading.Thread.start
+    def no_restore(thread):
+        if getattr(thread._target, "__name__", "") == "_restore":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+    monkeypatch.setattr(threading.Thread, "start", no_restore)
+    with pytest.raises(RuntimeError):
+        d.paster.paste("hi ")
+    assert d.paster.clipboard.acquire(blocking=False)
 
 
 def test_paste_over_an_unreadable_clipboard_says_it_was_not_kept(monkeypatch):

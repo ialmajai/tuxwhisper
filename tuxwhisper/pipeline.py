@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tuxwhisper import desktop, engine, llm, store
+from tuxwhisper.guards import MIN_AUDIO
+from tuxwhisper.live import LiveTake
 from tuxwhisper.recordings import Recordings
 from tuxwhisper.streaming import LongTake
 
@@ -16,7 +18,8 @@ log = logging.getLogger(__name__)
 
 # Clipping: samples at full scale, as when speaking too close to the mic or with the gain too high.
 CLIP_LEVEL, CLIP_SHARE, CLIP_WARN_EVERY = 0.99, 0.001, 600  # level, share of samples, seconds
-COPY_FAILED = ("Couldn't copy the transcript", "Find it under Recent transcripts in the settings menu.")
+IN_HISTORY = "Find it under Recent transcripts in the settings menu."
+COPY_FAILED = ("Couldn't copy the transcript", IN_HISTORY)
 MIC_ICON = "audio-input-microphone"
 
 
@@ -56,9 +59,9 @@ def cleanup_deadline(text):
 
 @dataclass
 class TakeContext:
-    """Everything one take needs, captured when its recording stops: the next take may start
-    (in another mode) before this one is pasted."""
-    chunks: list  # the mic's blocks of samples
+    """One take, from the start of its recording to its paste. Everything it needs is its
+    own: the next take may start (in another mode) before this one is pasted."""
+    chunks: list  # the mic's blocks of samples, which the mic's callback adds to while it records
     excess: int = 0  # samples recorded after the key's release, to drop
     rewrite: bool = False  # clean it up with the LLM
     warming: Future | None = None  # the cleanup model's warm-up, for a cleanup take
@@ -66,9 +69,13 @@ class TakeContext:
     indicator: str | None = None  # the "Recording…" notification, which becomes "Transcribing…"
     status: Status = field(default_factory=Status)  # the "Transcribing…" notification
     dropped: int = 0  # times the sound system lost audio while recording (input overflow)
-    stopped_at: float = field(default_factory=time.monotonic)  # for the take's timing log
+    stopped_at: float = field(default_factory=time.monotonic)  # set at its stop, for the timing log
     long: LongTake | None = None  # its passes while it was recorded, if it may run long
     muted: list = field(default_factory=list)  # other apps' streams muted while it recorded
+    unattended: bool = False  # stopped by itself (no speech for a while): don't type it
+    text: str = ""  # its text once transcribed, as pasted or kept
+    mic_on: threading.Event = field(default_factory=threading.Event)  # set by its first block of audio: the mic is on
+    ended: threading.Event = field(default_factory=threading.Event)  # set when its recording stops
 
     def audio(self, np):
         audio = np.concatenate(self.chunks)[:, 0] if self.chunks else []
@@ -91,13 +98,12 @@ class TakePipeline:
         """Transcribe one take, clean it up if asked, and paste it. take.status holds its
         "Transcribing…" notification, closed once there's a result or a notice to show."""
         audio, status = take.audio(self.np), take.status
-        if len(audio) < store.RATE * 0.3:  # too short to be speech; Whisper hallucinates on these
+        if isinstance(take.long, LiveTake):
+            self.run_live(take, audio)
             return
-        if take.dropped:
-            log.info(f"  audio lost {take.dropped} times while recording (input overflow)")
-            desktop.notify("Some audio was lost while recording",
-                           body="The transcript may be missing words. Try again, or close busy programs.",
-                           level="warn")
+        if len(audio) < MIN_AUDIO * store.RATE:
+            return
+        tell_dropped(take)
         if not self.models.ensure_loaded():
             return
         t0 = time.time()
@@ -109,11 +115,7 @@ class TakePipeline:
         self.models.touch()
         log.info(f"[{len(audio) / store.RATE:.1f}s audio (-{take.excess / store.RATE:.2f}s tail), "
                  f"{time.time() - t0:.2f}s asr] {store.logged(text)}")
-        missed = missed_speech(len(audio) / store.RATE, text)
-        if missed:
-            log.info(f"  {missed[0]}: {missed[1]}")
-            status.close()
-            desktop.notify(missed[0], body=missed[1], level="warn")
+        self.tell_missed(take, audio, text)
         if not text:
             return
         t_asr = time.time() - t0
@@ -126,21 +128,62 @@ class TakePipeline:
         if not text.strip():  # a deletion rule took every word ("um =>" on "Um."): nothing to paste
             return
         t2 = time.time()
-        typed = self.paster.paste(text + " ")
+        take.text = text
+        typed = False if take.unattended else self.paster.paste(text + " ")
         # Closed after the paste: closing waits for "Transcribing…" to have been shown, and a
         # slow notification daemon must not hold up the text.
         status.close()
         parts = f" ({take.long.passes} passes while speaking, {take.long.tail:.1f}s tail)" if streamed and take.long else ""
         log.info(f"  timing: transcribe {t_asr:.2f}s{parts}, cleanup {t_cleanup:.2f}s, paste {time.time() - t2:.2f}s;"
                  f" {time.monotonic() - take.stopped_at:.2f}s from stop to pasted")
+        # Only a typed take can be retyped; a replaced one's text no longer matches its recording.
+        self.note(kept, audio, text, typed=typed, rewritten=take.rewrite, replaced=text != kept.text,
+                  spoken=kept.text if take.rewrite and text != kept.text else None)
+
+    def run_live(self, take: TakeContext, audio) -> None:
+        """Finish a take typed while it was spoken: its last sentence is transcribed and
+        corrected in place (not for a take nobody was there for), then it goes to the history."""
+        live = take.long
+        assert isinstance(live, LiveTake)
+        tell_dropped(take)
+        t0 = time.time()
         try:
-            # Only a typed take can be retyped; a replaced one's text no longer matches its recording.
-            kept.entry = store.add_history(text, rewritten=take.rewrite, typed=typed, replaced=text != kept.text,
-                                           spoken=kept.text if take.rewrite and text != kept.text else None)
+            spoken, text, typed = live.finish_live(audio, type_rest=not take.unattended)
+        except Exception:  # keep what the take had: some of it is typed already
+            log.exception("  finishing a take typed while speaking failed")
+            live.typer.abort()
+            spoken = text = live.text()
+            typed = False
+        log.info(f"[{len(audio) / store.RATE:.1f}s audio, typed while speaking: {live.passes} passes, "
+                 f"{len(live.done)} sentences, {time.time() - t0:.2f}s to finish] {store.logged(text)}")
+        self.tell_missed(take, audio, text)
+        if not text:
+            return
+        take.text = text
+        take.status.close()
+        kept = self.recordings.keep(audio, spoken)
+        if not typed and not take.unattended:
+            desktop.notify("Couldn't finish typing the text", level="warn", body=IN_HISTORY)
+        self.note(kept, audio, text, typed=typed, replaced=text != spoken)
+
+    def note(self, kept, audio, text: str, **entry) -> None:
+        """What follows a take's paste: its entry in the history (entry: store.add_history's
+        arguments), linked to its audio for the save key, and the clipping warning."""
+        try:
+            kept.entry = store.add_history(text, **entry)
         except OSError:  # the take was pasted: not a failed dictation
             log.exception("  couldn't add the take to the history")
         self.warn_if_clipped(audio)
         self.after_paste()
+
+    def tell_missed(self, take: TakeContext, audio, text: str) -> None:
+        """Say so when Whisper heard far less than was recorded; not for a take stopped for
+        hearing nothing, which says so itself."""
+        missed = None if take.unattended else missed_speech(len(audio) / store.RATE, text)
+        if missed:
+            log.info(f"  {missed[0]}: {missed[1]}")
+            take.status.close()
+            desktop.notify(missed[0], body=missed[1], level="warn")
 
     def finish_long_take(self, take: TakeContext, audio) -> str | None:
         """The text of a take transcribed in passes while it was recorded; None to transcribe it
@@ -175,7 +218,7 @@ class TakePipeline:
         # Takes paste in order, so a stuck cleanup would hold up every take after it: give up
         # after a deadline and paste the plain text (the request finishes, unused, on its own).
         # Each cleanup has its own thread, so one stuck that way never queues the next.
-        done = Future()
+        done: Future = Future()
         threading.Thread(target=run, args=(done,), daemon=True, name="tuxwhisper-cleanup").start()
         try:
             text, why = done.result(timeout=cleanup_deadline(text))
@@ -200,6 +243,15 @@ class TakePipeline:
                 "clipping", "Your mic is clipping", every=CLIP_WARN_EVERY, level="warn",
                 body="Move back a little, or lower its input volume in Settings → Sound."):
             log.info(f"  clipping: {clipped:.2%} of samples")
+
+
+def tell_dropped(take: TakeContext) -> None:
+    """Say so when the sound system lost some of the take's audio."""
+    if take.dropped:
+        log.info(f"  audio lost {take.dropped} times while recording (input overflow)")
+        desktop.notify("Some audio was lost while recording",
+                       body="The transcript may be missing words. Try again, or close busy programs.",
+                       level="warn")
 
 
 def missed_speech(seconds: float, text: str) -> tuple[str, str] | None:
@@ -246,6 +298,7 @@ class Paster:
         keys = [getattr(self.ec, k) for k in store.PASTE_KEYS[paste_key]]
         selections = paste_selections(paste_key)
         self.clipboard.acquire()
+        restoring = False  # the restore thread has the clipboard, and lets go of it when done
         try:
             saved = in_parallel(desktop.clipboard_save, selections)
             # Contents that couldn't be read can't be put back: say so for the clipboard (the
@@ -256,7 +309,6 @@ class Paster:
             if not all(written.get(sel) for sel in selections):  # a write that raised has no result
                 restore_selections(saved)  # pasting now would paste old text; don't lose yours
                 desktop.notify(COPY_FAILED[0], body=COPY_FAILED[1], level="error")
-                self.clipboard.release()
                 return False
             time.sleep(0.05)
             try:
@@ -265,13 +317,13 @@ class Paster:
                 # The text is on the clipboard already: hand it over like a copy-only paste
                 # rather than report a failed take with the clipboard changed.
                 log.exception("  couldn't press the paste key; the text is copied")
-                self.clipboard.release()
                 desktop.notify("Copied", body="The paste key couldn't be pressed. Paste it with Ctrl+V.", level="warn")
                 return False
-        except BaseException:
-            self.clipboard.release()
-            raise
-        threading.Thread(target=self._restore, args=(saved,), daemon=True).start()
+            threading.Thread(target=self._restore, args=(saved,), daemon=True).start()
+            restoring = True
+        finally:
+            if not restoring:  # every other way out, a thread that can't start included
+                self.clipboard.release()
         if lost:
             log.info("  the clipboard's app didn't answer; its contents couldn't be kept")
             desktop.notify("Your clipboard couldn't be kept", level="warn",
@@ -295,13 +347,15 @@ class Paster:
             time.sleep(0.01)
 
     def erase(self, count: int) -> None:
-        """Press BackSpace count times."""
+        """Press BackSpace count times, once the last paste has landed (its clipboard is back):
+        BackSpace mustn't overtake it."""
         k, ec = self.kbd, self.ec
-        for _ in range(count):
-            for val in (1, 0):
-                k.write(ec.EV_KEY, ec.KEY_BACKSPACE, val)
-                k.syn()
-            time.sleep(0.004)
+        with self.clipboard:
+            for _ in range(count):
+                for val in (1, 0):
+                    k.write(ec.EV_KEY, ec.KEY_BACKSPACE, val)
+                    k.syn()
+                time.sleep(0.004)
 
 
 def paste_selections(paste_key):
@@ -312,7 +366,7 @@ def paste_selections(paste_key):
 
 def in_parallel(fn, items):
     """{item: fn(item)}, each call in its own thread: the clipboard tools take tens of ms each."""
-    out = {}
+    out: dict = {}
     threads = [threading.Thread(target=lambda i=i: out.__setitem__(i, fn(i)), daemon=True) for i in items]
     for t in threads:
         t.start()

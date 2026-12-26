@@ -47,7 +47,6 @@ def append_line(path, line, header):
         f.write(((header if new else "") + line + "\n").encode())
 
 
-
 RETYPE_WITHIN = 600  # seconds after a dictation during which a correction retypes it in place
 
 
@@ -85,8 +84,9 @@ def correct_last():
         return
     fixed, before = fixed.strip(), last["text"]
     replaced = False
-    if retype and fresh():  # checked again: the dialog may have stayed open a long time
-        with open(store.retype_path(), "w") as f:
+    path = store.retype_path()
+    if retype and path and fresh():  # checked again: the dialog may have stayed open a long time
+        with open(path, "w") as f:
             json.dump({"delete": desktop.typed_length(before) + 1, "text": fixed, "at": last.get("at")}, f)
         replaced = client.request("retype") == "ok"
     copied = replaced or desktop.clipboard_set(fixed)  # else hand the fix over to paste by hand

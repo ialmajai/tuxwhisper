@@ -300,3 +300,15 @@ def test_error_reply_that_can_t_be_read_still_gives_the_plain_text(monkeypatch):
     monkeypatch.setattr(llm, "ollama", ollama)
     text, why = llm.llm_cleanup("hello there", "en")
     assert text == "hello there" and why.title == "LLM cleanup failed"
+
+
+@pytest.mark.parametrize("lang, said", [("fr", "in French,"), ("", "in the same language,")])
+def test_cleanup_names_the_language_or_keeps_the_transcript_s(monkeypatch, lang, said):
+    """Parakeet doesn't say which language it heard."""
+    sent = []
+    def ollama(path, payload=None, timeout=5):
+        sent.append(payload)
+        return {"message": {"content": '{"cleaned": "Bonjour."}'}, "done_reason": "stop"}
+    monkeypatch.setattr(llm, "ollama", ollama)
+    llm.llm_cleanup("bonjour", lang, on_gpu=True)
+    assert said in sent[0]["messages"][0]["content"]
