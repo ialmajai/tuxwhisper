@@ -354,8 +354,9 @@ GPU_MARGIN_GB = 0.4  # room for the model's working memory on top of its weights
 
 def out_of_memory(e: BaseException) -> bool:
     """Whether e is the GPU running out of memory: CUDA says so; cuBLAS and cuDNN, when their
-    working memory doesn't fit on a nearly full GPU, report an allocation failure instead."""
-    return "out of memory" in str(e).lower() or "alloc_failed" in str(e).lower()
+    working memory doesn't fit on a nearly full GPU, report an allocation failure instead. After
+    any of these, CTranslate2's next run on that model fails too, naming an invalid device."""
+    return any(sign in str(e).lower() for sign in ("out of memory", "alloc_failed", "cudaerrorinvaliddevice"))
 
 
 def short_name(name: str) -> str:

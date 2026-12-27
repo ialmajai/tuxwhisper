@@ -278,6 +278,7 @@ def test_cublas_allocation_failure_counts_as_out_of_memory():
     that must step down or wait like any out-of-memory, not exit the daemon."""
     assert engine.out_of_memory(RuntimeError("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED"))
     assert engine.out_of_memory(RuntimeError("CUDA failed with error out of memory"))
+    assert engine.out_of_memory(RuntimeError("parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal"))
     assert not engine.out_of_memory(RuntimeError("CUDA driver version is insufficient"))
 
 
@@ -440,6 +441,23 @@ def test_long_take_part_out_of_gpu_memory_is_left_to_the_whole_take(monkeypatch)
     m = engine.ModelManager(model, name="large-v3-turbo")
     assert m.transcribe_part(burst(1), store.settings(), "en") is None
     assert m.model is model and model.loaded()  # kept: the whole take is transcribed with it
+
+
+def test_take_survives_the_error_left_by_a_part_out_of_gpu_memory(monkeypatch):
+    """After a run fails for memory, CTranslate2's next one on that model fails with another error."""
+    errors = iter(["CUDA failed with error out of memory",
+                   "parallel_for failed: cudaErrorInvalidDevice: invalid device ordinal"])
+    class FullThenConfused(FakeModel):
+        word_timestamps = True
+
+        def transcribe(self, audio, **kw):
+            raise RuntimeError(next(errors))
+    loads = []
+    fake_gpu(monkeypatch, [1.2], loads)
+    m = engine.ModelManager(FullThenConfused(), name="large-v3-turbo")
+    assert m.transcribe_part(burst(1), store.settings(), "en") is None
+    assert m.transcribe(burst(1), store.settings()) == ("take1", "en")
+    assert loads == ["small"] and m.fallback_from == "large-v3-turbo"
 
 
 def test_going_back_after_a_broken_choice_loads_the_default(monkeypatch):

@@ -11,37 +11,50 @@ desktops.
 [![CI](https://github.com/ialmajai/tuxwhisper/actions/workflows/ci.yml/badge.svg)](https://github.com/ialmajai/tuxwhisper/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+[Install](#install) · [Keys](#usage) · [Other desktops](docs/other-desktops.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md)
+
 ![Animated re-enactment of TuxWhisper: tap the dictation key, speak, tap again, and the sentence is typed into Google's search box in Chrome; in a terminal running Claude Code, the cleanup key also removes filler words; the settings key opens the settings menu](docs/demo.gif)
 
 <sub>Re-enactment over real screenshots; the cleaned-up sentence is a local LLM's actual output.</sub>
 
 ## Features
 
-- **Fast:** OpenAI's Whisper model ([faster-whisper](https://github.com/SYSTRAN/faster-whisper))
-  types your words about half a second after you release the key on an NVIDIA GPU. There and
-  on the CPU, it transcribes long dictations while you speak, so a minute-long one appears
-  within a second or two.
-- **Types anywhere:** browsers, editors and terminals, on X11 and Wayland, including GNOME.
+- **Open speech models, on your machine:** OpenAI's Whisper by default, or NVIDIA's
+  [Parakeet](docs/configuration.md#parakeet), a fast choice for computers without a supported
+  GPU. Switch between them in the settings menu.
+- **Fast:** with Whisper ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)) on an
+  NVIDIA GPU, your words appear about half a second after you release the key. There and on the
+  CPU, it transcribes long dictations while you speak, so a minute-long one appears a few
+  seconds after you stop.
+- **Types anywhere:** browsers, editors and terminals, on X11 and Wayland, including GNOME. It
+  types by pasting, then puts back what you had copied.
 - **Optional LLM cleanup:** a local [Ollama](https://ollama.com) model removes "um"s, fixes
   punctuation and applies self-corrections ("Tuesday, no wait, Wednesday" becomes
   "Wednesday"). It can also rewrite your words as an email, bullet points or your own style.
-- **Many languages:** any of Whisper's 100, and cleanup replies in the language you spoke.
-  Outside English, [pick a stronger cleanup model](docs/llm-cleanup.md) than the default,
-  Meta's Llama 3.2.
-- **Learns your words:** a custom vocabulary for names and jargon, replacements such as
-  "new line" → line break, and corrections it remembers for next time.
+- **Many languages:** any of Whisper's 100, or Parakeet's 25 European ones, and cleanup replies
+  in the language you spoke. Outside English,
+  [pick a stronger cleanup model](docs/llm-cleanup.md) than the default, Meta's Llama 3.2.
+
+<details>
+<summary><b>More features</b></summary>
+
+- **Learns your words:** a custom vocabulary for names and jargon (with Whisper), replacements
+  such as "new line" → line break, and corrections it remembers for next time.
 - **Doesn't make things up:** drops most of the phrases Whisper invents on silence or a
   cut-off word, such as "Thank you.", instead of pasting them.
 - **Shares the GPU:** frees its memory after 30 idle minutes (you can change it), and uses a
   smaller speech model while another program holds the memory. On NVIDIA, it goes back to
   yours once there's room.
-- **Details:** tap or hold to talk. It picks up whispered words and keeps your last 20
-  transcripts in the settings menu. It types by pasting, then puts back what you had copied.
+- **Whispering and history:** it picks up whispered words, and keeps your last 20 transcripts in
+  the settings menu.
 - **Fine-tune it to your voice:** [save recordings](docs/saving-takes.md) with their
   checked transcripts.
 
+</details>
+
 Tested on GNOME (Wayland) with an NVIDIA GPU and in CPU mode, and on
-[Sway 1.12 and i3 4.25](docs/other-desktops.md) in containers.
+[Sway 1.12, i3 4.25 and KDE Plasma 6.8](docs/other-desktops.md) in containers. On KDE, tap to
+start and stop; holding the key to talk doesn't work there.
 
 ## Usage
 
@@ -53,7 +66,8 @@ Tested on GNOME (Wayland) with an NVIDIA GPU and in CPU mode, and on
 | **Correct** | F6 | Fix the last transcript in place, and remember the fix if you like. After 10 minutes, TuxWhisper copies the fix for you to paste instead. |
 | **Settings** | Alt+F9 | Open the [settings menu](docs/configuration.md#settings-menu). |
 
-Change any key under **Keys** in the settings menu.
+On GNOME, change any key under **Keys** in the settings menu. On other desktops, change them in
+[the desktop's own settings](docs/other-desktops.md).
 
 ## Install
 
@@ -73,10 +87,12 @@ No uv yet? Its official installer:
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Then install TuxWhisper from [PyPI](https://pypi.org/project/tuxwhisper/) and set it up:
+Then open a new terminal, so it finds `uv`.
+
+Install TuxWhisper from [PyPI](https://pypi.org/project/tuxwhisper/) and set it up:
 
 ```bash
-uv tool install --python 3.12 tuxwhisper   # NVIDIA GPU: 'tuxwhisper[cuda]' instead
+uv tool install --python 3.12 tuxwhisper
 tuxwhisper setup
 ```
 
@@ -86,14 +102,25 @@ Setup explains each step and asks before anything that needs your password. It i
 system packages (Debian, Ubuntu, Fedora, Arch and openSUSE), the background service and, on
 GNOME, the keys. It's safe to run again, and you can [read it](install.sh) first.
 
+It also detects your GPU and adds what it needs. On NVIDIA, it downloads about 2 GB of CUDA
+libraries. On AMD or Intel graphics, it compiles the Vulkan engine, which takes a few minutes;
+`tuxwhisper setup --engine=cpu` uses the CPU instead.
+
+> [!IMPORTANT]
+> To type for you, TuxWhisper needs a virtual keyboard. The rule that allows it lets any program
+> you run send keystrokes, not only TuxWhisper ([Security](docs/security.md)). Setup asks first.
+> If you answer no, TuxWhisper copies each transcript for you to paste with Ctrl+V.
+
 - **Other distros, or every step by hand:** [Manual install](docs/manual-install.md)
-- **KDE, Hyprland, Sway and i3:** [Other desktops](docs/other-desktops.md)
+- **KDE, Hyprland, Sway and i3:** setup doesn't bind the keys there, so
+  [bind them yourself](docs/other-desktops.md) before you try it. On i3 and some Sway setups, you
+  also start TuxWhisper from the window manager's config.
 - **From a git clone:** `git clone https://github.com/ialmajai/tuxwhisper.git && cd tuxwhisper && ./install.sh`
 
 ### Try it
 
-Click into any text box, hold the dictation key, wait for the start sound, speak, and release.
-Nothing typed? See [Troubleshooting](docs/troubleshooting.md).
+Click into any text box, tap the dictation key (F5 on GNOME), wait for the start sound, speak,
+and tap it again. Nothing typed? See [Troubleshooting](docs/troubleshooting.md).
 
 > [!TIP]
 > F5, F3 and F6 replace page refresh, find-next and jump-to-address-bar in browsers and many
