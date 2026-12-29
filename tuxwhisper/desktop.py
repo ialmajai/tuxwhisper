@@ -494,13 +494,15 @@ LOGO = os.path.join(DATA, "logo.png")  # tiny: yad shows an image file at its ow
 # The app name GNOME matches to the launcher, so dialogs show its icon instead of yad's; the
 # logo by path, as yad doesn't find it by its icon name; and the styles (rows light up under
 # the pointer).
-YAD_APP = ["--name=tuxwhisper-settings", f"--window-icon={LOGO}", f"--gtkrc={os.path.join(DATA, 'menu.css')}"]
+YAD_APP = ["--name=tuxwhisper-settings", f"--window-icon={LOGO}", f"--gtkrc={os.path.join(DATA, 'menu.css')}",
+           "--borders=10"]
 YAD_ICONS = {"--info": "dialog-information", "--error": "dialog-error", "--question": "dialog-question"}
 
 
 def yad_args(args):
     """zenity's options in yad's spelling: yad has no dialog-type flags or button-label options."""
-    out, ok, cancel = [], "OK", "Cancel"
+    out = []
+    ok, cancel = ("Yes", "No") if "--question" in args else ("OK", "Cancel")
     for a in args:
         opt, _, value = a.partition("=")
         if opt == "--ok-label":
@@ -513,8 +515,6 @@ def yad_args(args):
             out.append(a)
     if "--info" in args or "--error" in args:
         return [*out, f"--button={ok}:0"]
-    if "--question" in args:
-        return [*out, "--button=No:1", "--button=Yes:0"]
     return [*out, f"--button={cancel}:1", f"--button={ok}:0"]
 
 
@@ -613,9 +613,11 @@ def edit_text(text: str, title: str, ok_label: str, explain: str | None = None) 
 
 def pick(title: str, options: list[str], current: str | None) -> str | None:
     # A plain list, not --radiolist: there, clicking a row's text doesn't tick its button,
-    # so Select silently returned the old value.
+    # so Select silently returned the old value. The current choice comes first: the dialog
+    # opens on its first row, so Select (or Enter) without a click must not change the setting.
+    options = sorted(options, key=lambda o: o != current)
     return zenity("--list", f"--title={title}", *fit(("Current", "Value"), [("✓", o) for o in options]),
-                  "--column=Current", "--column=Value", "--print-column=2",
+                  "--column=Current", "--column=Value", "--print-column=2", "--ok-label=Select",
                   *[x for o in options for x in ("✓" if o == current else "", o)])
 
 

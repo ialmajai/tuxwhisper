@@ -65,6 +65,15 @@ def test_yad_args_translate_zenity_options():
         "--list", "--column=A", "--button=Cancel:1", "--button=Copy:0"]
     assert desktop.yad_args(("--error", "--text=x")) == ["--image=dialog-error", "--text=x", "--button=OK:0"]
     assert desktop.yad_args(("--question", "--text=x"))[-2:] == ["--button=No:1", "--button=Yes:0"]
+    assert desktop.yad_args(("--question", "--text=x", "--ok-label=Quit", "--cancel-label=Cancel"))[-2:] == [
+        "--button=Cancel:1", "--button=Quit:0"]
+
+
+@pytest.mark.parametrize("current, first", [("30 min", "30 min"), ("never listed", "off"), (None, "off")])
+def test_pick_lists_the_current_choice_first(monkeypatch, current, first):
+    """The dialog opens on its first row, so Select without a click must change nothing."""
+    monkeypatch.setattr(desktop, "zenity", lambda *args: next(a for a in args if not a.startswith("-") and a not in ("", "✓")))
+    assert desktop.pick("Microphone", ["off", "5 min", "30 min"], current) == first
 
 
 @pytest.mark.parametrize("code, result", [(0, "text"), (1, None), (252, None), (5, RuntimeError)])

@@ -150,12 +150,25 @@ def test_picking_an_english_only_model_with_another_language_set_asks_first(monk
     dialogs = []
     def zenity(*args):
         dialogs.append(args)
-        return "distil-large-v3.5 (1.5 GB, downloaded): English only: fast and accurate" if "--list" in args else None
+        return "distil-large-v3.5" if "--list" in args else None
     monkeypatch.setattr(desktop, "zenity", zenity)
     monkeypatch.setattr(model_switch, "switch_asr_model", lambda name: switched.append(name) or False)
     switched = []
     menu.pick_asr_model("large-v3-turbo")
     assert [a[0] for a in dialogs] == ["--list", "--question"] and switched == []  # said No: not switched
+
+
+def test_model_picker_lists_the_current_model_first(monkeypatch):
+    """The dialog opens on its first row, so Select without a click must not switch models."""
+    monkeypatch.setattr(menu.engine, "model_downloaded", lambda name: True)
+    switched, shown = [], []
+    def zenity(*args):
+        shown.extend(args[next(i for i, a in enumerate(args) if not a.startswith("-")):])
+        return shown[1]
+    monkeypatch.setattr(desktop, "zenity", zenity)
+    monkeypatch.setattr(model_switch, "switch_asr_model", switched.append)
+    menu.pick_asr_model("small")
+    assert shown[:4] == ["✓", "small", "0.5 GB", "downloaded"] and switched == []
 
 
 @pytest.mark.parametrize("downloaded", [True, False])
@@ -165,7 +178,7 @@ def test_picked_model_switches_now_if_downloaded_else_downloads_first(monkeypatc
     dialogs = []
     def zenity(*args):
         dialogs.append(args[0])
-        return next(a for a in args if a.startswith("small (")) if "--list" in args else None
+        return "small" if "--list" in args else None
     monkeypatch.setattr(desktop, "zenity", zenity)
     switched, started = [], []
     monkeypatch.setattr(model_switch, "switch_asr_model", lambda name: switched.append(name) or True)

@@ -1,4 +1,4 @@
-# <img src="docs/tuxwhisper.svg" alt="" width="44" align="top"> TuxWhisper
+# <img src="docs/tuxwhisper.png" alt="" width="44" align="top"> TuxWhisper
 
 **Private, offline dictation for Linux.** Press a key, speak, and TuxWhisper types your words
 wherever your cursor is: a browser text box, an LLM chat prompt, your editor or your

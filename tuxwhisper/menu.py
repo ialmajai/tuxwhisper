@@ -76,15 +76,17 @@ def pick_asr_model(current):
     current = current or engine.short_name(engine.default_asr_model())
     pending = store.pending_model()
     def state(n):
-        return ", downloading" if n == pending else ", downloaded" if engine.model_downloaded(n) else ""
-    labels = {f"{n} ({size}{state(n)}): {about}": n for n, about, size in engine.asr_models()}
-    picked = desktop.zenity("--list", "--title=Speech model", *desktop.fit(("Current", "Model"), [("✓", l) for l in labels]),
+        return "downloading" if n == pending else "downloaded" if engine.model_downloaded(n) else ""
+    # The current model first, as in desktop.pick.
+    models = sorted(engine.asr_models(), key=lambda m: m[0] != current)
+    rows = [("✓" if n == current else "", n, size, state(n), about) for n, about, size in models]
+    headers = ("Current", "Model", "Size", "Status", "About")
+    name = desktop.zenity("--list", "--title=Speech model", *desktop.fit(headers, rows),
                     "--text=The model that turns your speech into text. Bigger is more accurate but slower.",
-                    "--column=Current", "--column=Model", "--print-column=2",
-                    *[x for label, n in labels.items() for x in ("✓" if n == current else "", label)])
-    if not picked or labels[picked] in (current, pending):
+                    *[f"--column={h}" for h in headers], "--print-column=2", "--ok-label=Select",
+                    *[x for row in rows for x in row])
+    if not name or name in (current, pending):
         return
-    name = labels[picked]
     if not confirm_language(name, store.settings().language, "Speech model"):
         return
     if engine.model_downloaded(name):
@@ -126,7 +128,7 @@ def menu_choice(rows, more=False):
         buttons = ["--button=Back:1"] if more else [f"--button={QUIT}:2", "--button=Close:1"]
         cmd = ["yad", *desktop.YAD_APP, "--list", title,
                *desktop.fit(("Setting", "Value", "What it does"), [r[1:] for r in rows]),
-               "--center", f"--image={desktop.LOGO}", "--borders=10", text,
+               "--center", f"--image={desktop.LOGO}", text,
                "--column=Setting", "--column=Value", "--column=What it does",
                "--print-column=1", "--sep-column=1", f"--sep-value={SEPARATOR}",
                "--no-click", "--expand-column=3",  # headers don't re-sort the groups
@@ -155,7 +157,7 @@ def quit_daemon():
     closes with it: its rows are about a running TuxWhisper."""
     if desktop.zenity("--question", "--title=Quit TuxWhisper",
                       "--text=Stop TuxWhisper? Dictation stops until you press the dictation key "
-                      "or log in again.") is None:
+                      "or log in again.", "--ok-label=Quit", "--cancel-label=Cancel") is None:
         return False
     try:
         stopped = subprocess.run(["systemctl", "--user", "stop", store.APP], capture_output=True).returncode == 0
