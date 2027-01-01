@@ -1,7 +1,7 @@
 # Security
 
 > [!WARNING]
-> The virtual keyboard rule, which `./install.sh` asks about (step 2 of the
+> The virtual keyboard rule, which setup asks about (step 2 of the
 > [manual install](manual-install.md#2-allow-the-virtual-keyboard)), gives your user write
 > access to `/dev/uinput`. TuxWhisper needs it to press the paste key, but it also lets **any
 > program you run create a virtual keyboard or mouse and send input to any window**, including

@@ -134,8 +134,8 @@ sed "s|@CMD@|$PWD/asr|" packaging/tuxwhisper-settings.desktop \
 
 ## 5. Try it
 
-Click into any text box, hold the dictation key, wait for the start sound, speak, and release. Your words
-appear at the cursor. Nothing typed? See [Troubleshooting](troubleshooting.md).
+Click into any text box, tap the dictation key, wait for the start sound, speak, and tap it
+again. Your words appear at the cursor. Nothing typed? See [Troubleshooting](troubleshooting.md).
 
 ## 6. Optional: LLM cleanup
 

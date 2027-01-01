@@ -8,6 +8,9 @@ terminal. It runs on your own machine with free, open models: OpenAI's Whisper b
 fast choice for computers without a supported GPU. An optional LLM cleanup runs locally too,
 through [Ollama](https://ollama.com).
 
+No account, API key or telemetry. TuxWhisper goes online only to download a speech model from
+Hugging Face, then works offline, unless you choose to run LLM cleanup on another machine.
+
 ![TuxWhisper demo](https://raw.githubusercontent.com/ialmajai/tuxwhisper/main/docs/demo.gif)
 
 ## Install
@@ -24,13 +27,13 @@ openSUSE), sets up the background service and, on GNOME, binds the keys. It says
 does and asks before anything that needs your password.
 
 It also detects your GPU and adds what it needs. On NVIDIA, it downloads about 2 GB of CUDA
-libraries. On AMD or Intel graphics, it compiles the Vulkan engine, which takes a few minutes;
-`tuxwhisper setup --engine=cpu` uses the CPU instead.
+libraries. On AMD or Intel graphics, it compiles the Vulkan engine, which takes a few minutes. Integrated
+Intel graphics may be slower than the CPU; `tuxwhisper setup --engine=cpu` uses the CPU instead.
 
 **Virtual keyboard:** to type for you, TuxWhisper needs one. The rule that allows it lets any
 program you run send keystrokes, not only TuxWhisper
 ([Security](https://github.com/ialmajai/tuxwhisper/blob/main/docs/security.md)). Setup asks first.
-If you answer no, TuxWhisper copies each transcript for you to paste with Ctrl+V.
+If you answer no, TuxWhisper copies each transcript for you to paste with Ctrl+V. Uninstall offers to remove the rule again.
 
 Then click into any text box, press the dictation key (F5 on GNOME), wait for the start sound, speak, and press
 it again.

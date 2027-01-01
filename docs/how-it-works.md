@@ -3,13 +3,16 @@
 ```text
  keys ──────────▶ asr toggle|rewrite|save ──▶ Unix socket ──▶ asr serve (daemon)
                                                                  │
-     mic ──▶ record ──▶ faster-whisper ──▶ (Ollama cleanup) ─────┤
+     mic ──▶ record ──▶ speech model ──▶ (Ollama cleanup) ───────┤
                                                                  ▼
         your app ◀── Shift+Insert (virtual keyboard) ◀── clipboard
 ```
 
-- **Daemon:** `asr serve` keeps the Whisper model loaded and listens on a Unix socket in
+- **Daemon:** `asr serve` keeps the speech model loaded and listens on a Unix socket in
   `$XDG_RUNTIME_DIR`, which only your user can access.
+- **Speech model:** Whisper runs through faster-whisper on NVIDIA GPUs and the CPU, and through
+  whisper.cpp (Vulkan) on AMD and Intel GPUs. [Parakeet](configuration.md#parakeet), if you pick
+  it, always runs on the CPU.
 - **Key presses:** each press runs `asr toggle` (or `rewrite`, `save`), which only passes the
   word to the daemon. In a git clone with [Rust](https://rustup.rs) installed, `install.sh`
   builds a small client for this in `client-rs/`: it takes about 1 ms where starting Python

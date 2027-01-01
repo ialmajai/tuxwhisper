@@ -78,6 +78,14 @@ Check `systemctl --user status tuxwhisper`. Right after login, the model may sti
 ("Starting TuxWhisper…"), and "TuxWhisper is ready" shows once it can dictate. If it keeps stopping, the log says
 why: `journalctl --user -u tuxwhisper -n 30`. Also check that the shortcut command uses the full
 path.
+
+On GNOME, if the daemon is running but none of TuxWhisper's keys work (F5, F3, Alt+F9), and
+pressing them adds nothing to the log, GNOME's own shortcut service may have stopped, for example
+after the computer ran out of memory. Start it again, or log out and back in:
+
+```bash
+systemctl --user start org.gnome.SettingsDaemon.MediaKeys.target
+```
 </details>
 
 <details>
@@ -100,8 +108,13 @@ settings menu.
 <details>
 <summary><b>It pastes my old clipboard instead of the transcript</b></summary>
 
-The app read the clipboard after TuxWhisper had restored it. Increase `RESTORE_AFTER` (0.75 s)
-in `tuxwhisper/pipeline.py`.
+The app read the clipboard after TuxWhisper had restored it, 0.75 s after pasting. To get the
+transcript, pick it under **Recent transcripts** in the settings menu, which copies it again, and
+paste it yourself.
+
+There's no setting for the delay. In a git clone, you can increase `RESTORE_AFTER` in
+`tuxwhisper/pipeline.py` and restart TuxWhisper. Otherwise,
+[open an issue](https://github.com/ialmajai/tuxwhisper/issues) naming the app.
 </details>
 
 <details>

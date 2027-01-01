@@ -21,6 +21,13 @@ const COMMANDS: [&str; 3] = ["toggle", "rewrite", "save"];
 /// stopped accepting, and would otherwise wait for it with no limit.
 const CONNECT_WAIT: Duration = Duration::from_secs(1);
 
+/// How long to stay after the daemon has the command. GNOME starts every shortcut in a systemd
+/// scope of its own; when the process is gone before systemd has put it there, the empty scope
+/// stays until logout (40 of 40 at once, 3 of 40 after 20 ms, none after 50 ms). A held key
+/// makes 30 a second, and thousands of them made `systemctl --user daemon-reload` take minutes
+/// and the desktop's services stop.
+const LINGER: Duration = Duration::from_millis(250);
+
 /// Whether the daemon got the command. false: it couldn't be reached or the command couldn't
 /// be sent, so the Python client may safely try again. Once sent, the command is never sent
 /// twice (a second toggle would undo the first), even if the reply is slow.
@@ -56,6 +63,7 @@ fn main() {
     let cmd = env::args_os().nth(1);
     let cmd = cmd.as_ref().and_then(|c| c.to_str()).unwrap_or_default();
     if COMMANDS.contains(&cmd) && send(cmd) {
+        thread::sleep(LINGER);
         return;
     }
     let Some(python_client) = env::var_os("TUXWHISPER_CMD") else {

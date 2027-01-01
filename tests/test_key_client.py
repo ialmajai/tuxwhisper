@@ -64,6 +64,13 @@ def test_key_reaches_the_daemon_without_python(tmp_path, fake_daemon, cmd):
     assert not (tmp_path / "fallback").exists()
 
 
+def test_stays_long_enough_for_systemd_to_see_it(tmp_path, fake_daemon):
+    fake_daemon()
+    start = time.monotonic()
+    run([KEY, "toggle"], tmp_path)
+    assert time.monotonic() - start >= 0.25  # one that exits at once leaves an empty scope behind
+
+
 def test_no_daemon_hands_the_key_to_the_python_client(tmp_path):
     r = run([KEY, "toggle"], tmp_path)  # no socket: the Python client starts the daemon or says why
     assert r.returncode == 0

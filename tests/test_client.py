@@ -128,3 +128,18 @@ def test_nothing_listening_is_a_daemon_that_is_down(tmp_path):
     """So the key press goes on to start it."""
     assert not os.path.exists(client.sock_path())
     assert client.request("toggle", timeout=0.1) is None
+
+
+@pytest.mark.parametrize("reply", ["", None])
+def test_key_stays_long_enough_for_systemd_to_see_it(monkeypatch, reply):
+    """Also a held key's repeats while the daemon is down (None)."""
+    import time
+    monkeypatch.setattr(client, "request", lambda cmd, timeout=5: reply)
+    monkeypatch.setattr(client, "repeated_press", lambda: True)
+    slept = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    try:
+        client.send("toggle")
+    except SystemExit:
+        pass
+    assert slept == [0.25]  # one that exits at once leaves an empty scope behind

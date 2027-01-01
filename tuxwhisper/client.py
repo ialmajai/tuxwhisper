@@ -56,10 +56,19 @@ def repeated_press() -> bool:
     return repeated
 
 
+# Seconds a key command stays after its work is done: one that is gone before systemd has put it
+# in the scope GNOME makes for it leaves that scope behind (LINGER in client-rs/src/main.rs).
+LINGER = 0.25
+
+
 def send(cmd: str) -> None:
     """Send a key's command to the daemon; it answers by closing the connection."""
-    if request(cmd, timeout=5) is None:
+    import time
+    if request(cmd, timeout=5) is not None:
+        time.sleep(LINGER)
+    else:
         if repeated_press():
+            time.sleep(LINGER)
             sys.exit(1)
         import subprocess
 
